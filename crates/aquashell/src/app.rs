@@ -1,0 +1,462 @@
+// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
+// Copyright (C) 2026 Real3rr0r303YT
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! Application core: the hidden core window, the message loop, command
+//! dispatch (hotkeys, IPC, menus), live config reload and safe shutdown.
+
+use std::cell::Cell;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use aquashell_ipc::{err_reply, ok_reply, Command, REPO_URL, SUPPORT_URL};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, TranslateMessage,
+    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG, SPI_SETWORKAREA, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+    WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
+use crate::config::{self, Config, Reload};
+use crate::hotkeys::{self, HotkeyAction};
+use crate::ipc::{self, WM_APP_IPC};
+use crate::os::{self, wide};
+use crate::ui::{self, dock, launcher, topbar, HwndSlot};
+use crate::wm::{self, actions};
+
+const CLASS: &str = "AquaShell.Core";
+const TIMER_CONFIG: usize = 10;
+const TIMER_SHELL_RESTART: usize = 11;
+const TIMER_LAYOUT: usize = 12;
+
+thread_local! {
+    static CORE: HwndSlot = const { HwndSlot::new() };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    static SHUT_DOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn core_hwnd() -> HWND {
+    CORE.with(|c| c.get())
+}
+
+/// Creates everything, runs the message loop, cleans up. Returns the exit code.
+pub fn run(config_path: PathBuf) -> i32 {
+    let cfg = config::init(config_path);
+    crate::logger::set_level(cfg.log_level());
+    log::info!(
+        "AquaShell {} on {}",
+        env!("CARGO_PKG_VERSION"),
+        os::os_label()
+    );
+    log::info!("config: {}", config::path().display());
+
+    let class = ui::register_class(CLASS, Some(core_wndproc));
+    let core = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            wide("AquaShell Core").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            ui::hinstance(),
+            std::ptr::null(),
+        )
+    };
+    if core.is_null() {
+        log::error!("could not create the core window");
+        return 1;
+    }
+    CORE.with(|c| c.set(core));
+    crate::safety::CORE_HWND.store(core as isize, Ordering::SeqCst);
+    TASKBAR_CREATED
+        .with(|t| t.set(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }));
+
+    ui::refresh_theme();
+    wm::scan();
+    wm::install_hooks();
+    apply_taskbar(&cfg);
+    topbar::create();
+    dock::create();
+    launcher::create();
+    register_hotkeys(&cfg);
+    ipc::start();
+    unsafe {
+        SetTimer(core, TIMER_CONFIG, 1000, None);
+        // The work area settles shortly after the taskbar/app bars change.
+        SetTimer(core, TIMER_LAYOUT, 800, None);
+    }
+    log::info!(
+        "AquaShell is running - press your safe-exit hotkey or use 'aquashellctl quit' to exit"
+    );
+
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    loop {
+        let r = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
+        if r == 0 || r == -1 {
+            break;
+        }
+        if launcher::pre_translate(&msg) {
+            continue;
+        }
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    shutdown();
+    0
+}
+
+/// Full, idempotent cleanup. Everything AquaShell changed is put back.
+pub fn shutdown() {
+    if SHUT_DOWN.with(|s| s.replace(true)) {
+        return;
+    }
+    log::info!("shutting down");
+    let core = core_hwnd();
+    hotkeys::unregister_all(core);
+    wm::uninstall_hooks();
+    wm::reset_styles();
+    launcher::hide();
+    dock::destroy();
+    topbar::destroy();
+    crate::taskbar::restore();
+    log::info!("goodbye");
+    log::logger().flush();
+}
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+fn apply_taskbar(cfg: &Config) {
+    if cfg.general.hide_taskbar {
+        crate::safety::spawn_watchdog();
+        crate::taskbar::hide();
+    } else if crate::taskbar::is_hidden() {
+        crate::taskbar::restore();
+    }
+}
+
+fn register_hotkeys(cfg: &Config) {
+    let warnings = hotkeys::register_all(core_hwnd(), &cfg.keybindings);
+    if let Some(first) = warnings.first() {
+        topbar::show_status(first.clone());
+    }
+}
+
+fn apply_runtime(cfg: &Config) {
+    crate::logger::set_level(cfg.log_level());
+    ui::refresh_theme();
+    apply_taskbar(cfg);
+    register_hotkeys(cfg);
+    wm::rescan();
+    topbar::apply_config();
+    dock::apply_config();
+    launcher::invalidate_index();
+    unsafe { SetTimer(core_hwnd(), TIMER_LAYOUT, 800, None) };
+}
+
+/// Reloads `aquashell.toml`. With `force` it reloads even if unchanged.
+pub fn reload_config(force: bool) {
+    match config::reload(force) {
+        Reload::Unchanged => {}
+        Reload::Applied(cfg) => {
+            log::info!("configuration reloaded");
+            apply_runtime(&cfg);
+            topbar::show_status("Configuration reloaded");
+        }
+        Reload::Failed(e) => {
+            log::error!("config error (keeping previous configuration): {e}");
+            let first = e.lines().next().unwrap_or("invalid file").to_string();
+            topbar::show_status(format!("Config error: {first}"));
+        }
+    }
+}
+
+pub fn open_config() {
+    let path = config::path();
+    let p = path.to_string_lossy().to_string();
+    if !os::shell_open(&p, None) {
+        // No program associated with .toml: fall back to Notepad.
+        os::shell_open("notepad.exe", Some(&format!("\"{p}\"")));
+    }
+}
+
+pub fn request_exit() {
+    unsafe { PostMessageW(core_hwnd(), WM_CLOSE, 0, 0) };
+}
+
+pub fn show_about() {
+    let cfg = config::current();
+    let mut body = format!(
+        "AquaShell Compositor {}\n\
+         A calm, macOS-inspired desktop shell layer for Windows 10 and Windows 11.\n\n\
+         Running on {}\n\n\
+         Copyright (C) 2026 Real3rr0r303YT\n\
+         Licensed under the GNU General Public License v3.0 or later.\n\
+         This program comes with ABSOLUTELY NO WARRANTY.\n\n\
+         Source: {REPO_URL}",
+        env!("CARGO_PKG_VERSION"),
+        os::os_label()
+    );
+    if cfg.general.show_support_link {
+        let _ = write!(body, "\nSupport development: {SUPPORT_URL}");
+    }
+    let text = wide(&body);
+    let title = wide("About AquaShell");
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+fn window_action(action: actions::WmAction) -> Result<(), String> {
+    let target = wm::foreground().ok_or("no managed window is focused")?;
+    actions::perform(action, target.handle())
+}
+
+pub fn run_hotkey(action: HotkeyAction) {
+    log::debug!("hotkey: {action:?}");
+    match action {
+        HotkeyAction::Launcher => launcher::toggle(),
+        HotkeyAction::Window(a) => {
+            if let Err(e) = window_action(a) {
+                topbar::show_status(format!("{}: {e}", a.label()));
+            }
+        }
+        HotkeyAction::ToggleDock => dock::toggle(),
+        HotkeyAction::ToggleTopbar => topbar::toggle(),
+        HotkeyAction::ReloadConfig => reload_config(true),
+        HotkeyAction::SafeExit => request_exit(),
+    }
+}
+
+fn describe(w: &wm::WinInfo) -> String {
+    format!(
+        "{:#x}\t{}\t{}",
+        w.hwnd,
+        if w.exe_name.is_empty() {
+            "?"
+        } else {
+            &w.exe_name
+        },
+        w.title
+    )
+}
+
+/// Executes an IPC command on the UI thread and builds the reply.
+fn handle_command(cmd: Command) -> String {
+    use actions::WmAction as A;
+    let window = |a: A| match window_action(a) {
+        Ok(()) => ok_reply(""),
+        Err(e) => err_reply(&e),
+    };
+    match cmd {
+        Command::Ping => ok_reply("pong"),
+        Command::Version => ok_reply(&format!(
+            "aquashell {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            os::os_label()
+        )),
+        Command::List => {
+            let lines: Vec<String> = wm::windows().iter().map(describe).collect();
+            ok_reply(&lines.join("\n"))
+        }
+        Command::Focused => match wm::foreground() {
+            Some(w) => ok_reply(&format!(
+                "hwnd:  {:#x}\npid:   {}\napp:   {}\nexe:   {}\nclass: {}\ntitle: {}",
+                w.hwnd,
+                w.pid,
+                w.app_name(),
+                w.exe_path
+                    .as_deref()
+                    .unwrap_or("(access denied - elevated?)"),
+                w.class,
+                w.title
+            )),
+            None => err_reply("no managed window is focused"),
+        },
+        Command::Center => window(A::Center),
+        Command::SnapLeft => window(A::SnapLeft),
+        Command::SnapRight => window(A::SnapRight),
+        Command::Fill => window(A::Fill),
+        Command::Restore => window(A::Restore),
+        Command::Minimize => window(A::Minimize),
+        Command::Close => window(A::Close),
+        Command::Launcher => {
+            launcher::toggle();
+            ok_reply("")
+        }
+        Command::ToggleDock => {
+            dock::toggle();
+            ok_reply(if dock::is_enabled() {
+                "dock shown"
+            } else {
+                "dock hidden"
+            })
+        }
+        Command::ToggleTopbar => {
+            topbar::toggle();
+            ok_reply(if topbar::is_enabled() {
+                "top bar shown"
+            } else {
+                "top bar hidden"
+            })
+        }
+        Command::Reload => match config::reload(true) {
+            Reload::Applied(cfg) => {
+                apply_runtime(&cfg);
+                topbar::show_status("Configuration reloaded");
+                ok_reply("configuration reloaded")
+            }
+            Reload::Failed(e) => {
+                err_reply(&format!("config error (previous configuration kept): {e}"))
+            }
+            Reload::Unchanged => ok_reply("configuration unchanged"),
+        },
+        Command::RestoreTaskbar => {
+            crate::taskbar::restore();
+            ok_reply("taskbar restored")
+        }
+        Command::Quit => {
+            request_exit();
+            ok_reply("bye")
+        }
+    }
+}
+
+fn on_shell_restart() {
+    log::warn!("Explorer restarted - re-applying taskbar and app bar state");
+    unsafe { KillTimer(core_hwnd(), TIMER_SHELL_RESTART) };
+    if config::current().general.hide_taskbar {
+        crate::taskbar::hide();
+    }
+    topbar::on_shell_restart();
+    dock::on_shell_restart();
+}
+
+fn setting_name(lparam: LPARAM) -> String {
+    if lparam == 0 {
+        return String::new();
+    }
+    let ptr = lparam as *const u16;
+    let mut buf = Vec::new();
+    for i in 0..64 {
+        let c = unsafe { *ptr.add(i) };
+        if c == 0 {
+            break;
+        }
+        buf.push(c);
+    }
+    String::from_utf16_lossy(&buf)
+}
+
+unsafe extern "system" fn core_wndproc(
+    h: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let taskbar_created = TASKBAR_CREATED.with(|t| t.get());
+    crate::safety::guard("core window", None, || match msg {
+        WM_HOTKEY => {
+            if let Some(action) = hotkeys::action_for(wparam as i32) {
+                run_hotkey(action);
+            }
+            Some(0)
+        }
+        WM_TIMER => {
+            match wparam {
+                actions::TIMER_ANIM => actions::tick(),
+                TIMER_CONFIG => reload_config(false),
+                TIMER_SHELL_RESTART => on_shell_restart(),
+                TIMER_LAYOUT => {
+                    KillTimer(h, TIMER_LAYOUT);
+                    crate::taskbar::hide_windows();
+                    topbar::reposition();
+                    dock::reposition();
+                }
+                _ => {}
+            }
+            Some(0)
+        }
+        WM_APP_IPC => {
+            for req in ipc::drain() {
+                let reply =
+                    crate::safety::guard("ipc command", err_reply("internal error"), || {
+                        handle_command(req.command)
+                    });
+                let _ = req.reply.send(reply);
+            }
+            Some(0)
+        }
+        WM_DISPLAYCHANGE => {
+            SetTimer(h, TIMER_LAYOUT, 500, None);
+            Some(0)
+        }
+        WM_SETTINGCHANGE => {
+            if wparam == SPI_SETWORKAREA as usize {
+                // Explorer may re-show the taskbar when the work area changes.
+                SetTimer(h, TIMER_LAYOUT, 300, None);
+            }
+            if setting_name(lparam) == "ImmersiveColorSet" {
+                ui::refresh_theme();
+                topbar::invalidate();
+                dock::reposition();
+            }
+            Some(0)
+        }
+        WM_QUERYENDSESSION => Some(1),
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                // Windows is logging off / shutting down: clean up right now.
+                shutdown();
+            }
+            Some(0)
+        }
+        WM_CLOSE => {
+            DestroyWindow(h);
+            Some(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            Some(0)
+        }
+        m if m != 0 && m == taskbar_created => {
+            // Explorer (re)started: wait for it to settle, then re-apply.
+            SetTimer(h, TIMER_SHELL_RESTART, 1500, None);
+            Some(0)
+        }
+        _ => None,
+    })
+    .unwrap_or_else(|| DefWindowProcW(h, msg, wparam, lparam))
+}
