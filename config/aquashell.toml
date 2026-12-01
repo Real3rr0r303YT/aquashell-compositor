@@ -1,58 +1,105 @@
-﻿# AquaShell Compositor - example configuration
+﻿# ╭──────────────────────────────────────────────────────────────────────────╮
+# │ AquaShell Compositor - configuration                                      │
+# ╰──────────────────────────────────────────────────────────────────────────╯
 #
 # Location: %APPDATA%\AquaShell\aquashell.toml
-# AquaShell creates this file on first start and reloads it automatically
-# whenever you save it (live reload). Invalid files are rejected and the last
-# working configuration stays active; check the log for the exact error.
 #
-# Colors use "#RRGGBB". Sizes are in logical pixels (scaled by display DPI).
+# AquaShell creates this file on first start and reloads it automatically
+# within a second whenever you save it (or run `aquashellctl reload`).
+# Invalid files are rejected as a whole - the last working configuration
+# stays active and the top bar shows what is wrong. Rice away!
+#
+# Colors:  "#RRGGBB" or "#RRGGBBAA" (alpha).   Sizes: logical pixels (DPI-scaled).
+# Radius:  -1 means "automatic" (derived from appearance.corner_radius).
 
+# ─── General ────────────────────────────────────────────────────────────────
 [general]
-# Hide the native Windows taskbar while AquaShell runs.
-# It is ALWAYS restored on exit, on crash and even when the process is killed
-# (a tiny watchdog process takes care of that).
+# Hide the native Windows taskbar while AquaShell runs. It is ALWAYS
+# restored on exit, on crash and even when the process is killed.
 hide_taskbar = false
-# Show "Support on Buy Me a Coffee" in the AquaShell menu.
+
+# Replace the Windows Start menu: a lone press of the Windows key opens the
+# Applications Finder instead. Win+<key> shortcuts (Win+L, Win+Tab, Win+D,
+# Win+Shift+S, ...) keep working, nothing in Windows is modified, and the
+# native Start menu is back the moment AquaShell exits or you run
+# `aquashellctl start-menu-native`.
+intercept_start_menu = false
+# Also replace Ctrl+Esc (the other Start menu shortcut).
+intercept_ctrl_esc = true
+
+# Show "Support on Buy Me a Coffee" in the AquaShell menu and About card.
 show_support_link = true
-# Log level: "error", "warn", "info", "debug" or "trace".
+# "error", "warn", "info", "debug" or "trace".
 log_level = "info"
 
-[theme]
-# "auto" follows the Windows app theme, or force "dark" / "light".
+# ─── Appearance (liquid glass) ──────────────────────────────────────────────
+[appearance]
+# "auto" follows Windows, or "light", "dark", "clear" (very transparent glass).
 mode = "auto"
-# Font family. Empty = "Segoe UI Variable Text" on Windows 11, "Segoe UI" on Windows 10.
-font = ""
-# Accent color used for highlights and the active window border.
+# Background blur: "strong" (acrylic), "light" (soft blur) or "off".
+glass_blur = "strong"
+# Solid, opaque surfaces for accessibility or slower GPUs.
+reduced_transparency = false
+# Bright specular light edges on glass surfaces.
+specular = true
+# Default corner radius of all glass surfaces.
+corner_radius = 16
+# Accent color for selections, highlights and the active window border.
 accent = "#0A84FF"
-# Optional overrides (leave empty to use the theme defaults).
-bar_background = ""
-bar_foreground = ""
-dock_background = ""
+# Font family. Empty = "Segoe UI Variable Text" (Windows 11) / "Segoe UI" (Windows 10).
+font = ""
+# Optional glass tints per mode ("#RRGGBBAA"); empty = built-in defaults.
+tint_light = ""
+tint_dark = ""
+tint_clear = ""
+# Optional text color override ("#RRGGBB").
+text_color = ""
 
+# ─── Icons ──────────────────────────────────────────────────────────────────
+[icons]
+# "standard", "clear" (frosted), "tinted" (accent-colored) or "dark".
+style = "standard"
+# Uniform rounded "squircle" plates behind every icon (Tahoe look).
+plates = false
+
+# ─── Top bar ────────────────────────────────────────────────────────────────
 [topbar]
 enabled = true
-height = 28
-# 0.0 (invisible) .. 1.0 (opaque)
-opacity = 0.94
-# strftime-style format, see https://docs.rs/chrono/latest/chrono/format/strftime/
+# "top" or "bottom".
+position = "top"
+height = 30
+# Gap around the bar. > 0 turns it into a floating glass pill.
+margin = 0
+# Corner radius (-1 = automatic: pill when floating, square when docked).
+radius = -1
+# Strength of the glass tint, 0.3 .. 1.0.
+opacity = 1.0
+# strftime-style: %a %A %b %B %d %e %m %y %Y %H %I %M %S %p
 clock_format = "%a %d %b  %H:%M"
 show_battery = true
 show_window_title = true
 
+# ─── Dock ───────────────────────────────────────────────────────────────────
 [dock]
 enabled = true
+# "bottom", "left" or "right".
+position = "bottom"
 icon_size = 48
-# Hover magnification factor (1.0 disables the effect).
+# Hover magnification (1.0 disables it).
 magnification = 1.6
+# Space between icons and inner padding of the shelf.
+spacing = 6
+padding = 9
+radius = -1
+# Distance from the screen edge.
+margin = 8
 # Also show running applications that are not pinned below.
 show_running = true
 # Reserve screen space so maximized windows do not cover the dock.
 reserve_space = false
-# Distance from the bottom edge of the screen.
-margin_bottom = 8
 
 # Pinned applications. "path" may be a full path, an executable on PATH,
-# a shortcut (.lnk) or a URI such as "ms-settings:".
+# a shortcut (.lnk), or a URI such as "ms-settings:". Optional: args, icon.
 [[dock.items]]
 name = "File Explorer"
 path = "explorer.exe"
@@ -73,33 +120,54 @@ path = "notepad.exe"
 name = "Settings"
 path = "ms-settings:"
 
-[windows]
-# Rounded corners for managed windows (Windows 11 only):
-# "default", "round", "small" or "none".
-corner_preference = "round"
-# Colored border on the focused window (Windows 11 only). Empty = disabled.
-active_border_color = ""
-# Gap in pixels around snapped / filled windows.
-gap = 8
-# Size of "restore", relative to the work area.
-restore_width = 0.6
-restore_height = 0.7
+# ─── Applications Finder (Launchpad-style app grid) ─────────────────────────
+[finder]
+icon_size = 72
+# Columns (0 = as many as fit).
+columns = 0
+spacing = 26
+# Size relative to the screen (0.3 .. 1.0).
+width = 0.82
+height = 0.82
+radius = -1
+show_labels = true
 
-[animations]
-enabled = true
-# Duration of window move/resize animations.
-duration_ms = 180
-
+# ─── Quick launcher (Spotlight-style) ───────────────────────────────────────
 [launcher]
 width = 640
 max_results = 8
+radius = -1
 
-# Global hotkeys. Modifiers: ctrl, alt, shift, win. Keys: a-z, 0-9, f1-f24,
-# left, right, up, down, space, enter, backspace, tab, escape, home, end,
-# pageup, pagedown, insert, delete. Set a binding to "" to disable it.
+# ─── Window management ──────────────────────────────────────────────────────
+[windows]
+# Rounded corners for app windows (Windows 11): "default", "round", "small", "none".
+corner_preference = "round"
+# Colored border on the focused window (Windows 11). Empty = off.
+active_border_color = ""
+# Gap in pixels around snapped / filled windows.
+gap = 8
+# Size used by "restore", relative to the work area.
+restore_width = 0.6
+restore_height = 0.7
+
+# ─── Animations ─────────────────────────────────────────────────────────────
+[animations]
+enabled = true
+# Window move/resize animations.
+duration_ms = 180
+# "ease-out", "ease-in-out", "linear" or "spring" (slight overshoot).
+easing = "ease-out"
+# Open animation of the Finder, launcher, menus and About card.
+overlay_ms = 160
+
+# ─── Key bindings ───────────────────────────────────────────────────────────
+# Modifiers: ctrl, alt, shift, win.  Keys: a-z, 0-9, f1-f24, left, right, up,
+# down, space, enter, backspace, tab, escape, home, end, pageup, pagedown,
+# insert, delete.  Set a binding to "" to disable it.
 # Note: alt+space replaces the window system menu shortcut (like PowerToys Run).
 [keybindings]
 launcher = "alt+space"
+finder = "ctrl+alt+a"
 center = "ctrl+alt+c"
 snap_left = "ctrl+alt+left"
 snap_right = "ctrl+alt+right"
@@ -108,11 +176,52 @@ restore = "ctrl+alt+backspace"
 minimize = "ctrl+alt+m"
 toggle_dock = "ctrl+alt+d"
 toggle_topbar = "ctrl+alt+t"
+# Switch between the Applications Finder and the native Start menu.
+toggle_start_menu = "ctrl+alt+shift+s"
 reload_config = "ctrl+alt+r"
 safe_exit = "ctrl+alt+shift+q"
 
-# Extra windows AquaShell must never touch (system-critical windows such as the
-# Start menu, Task Manager, UAC prompts and the desktop are always ignored).
+# Free-form bindings, like `bindsym` in i3/sway:
+#   action = any aquashellctl command (see `aquashellctl --help`),
+#            "exec" (start a program, arg = command line) or
+#            "open" (open a file, folder or URL, arg = target).
+[[bind]]
+keys = "ctrl+alt+1"
+action = "exec"
+arg = "wt.exe"
+
+[[bind]]
+keys = "ctrl+alt+2"
+action = "open"
+arg = "shell:Downloads"
+
+[[bind]]
+keys = "ctrl+alt+i"
+action = "about"
+
+# ─── Window rules ───────────────────────────────────────────────────────────
+# Like `windowrule` in Hyprland: match by app (executable), class and/or
+# title (case-insensitive globs with * and ?). The first matching rule wins.
+#   action  = "ignore" | "center" | "snap-left" | "snap-right" | "fill" | "restore" | "float"
+#   corners = "default" | "round" | "small" | "none"     (Windows 11)
+# Actions run once when a matching window appears.
+[[rules]]
+app = "*calc*"
+action = "center"
+
+[[rules]]
+title = "*Picture-in-Picture*"
+action = "float"
+corners = "small"
+
+# Games and launchers are usually best left alone:
+# [[rules]]
+# app = "*steam*"
+# action = "ignore"
+
+# ─── Ignore list ────────────────────────────────────────────────────────────
+# Extra windows AquaShell must never touch. System-critical windows (Start,
+# Task Manager, UAC prompts, the desktop, ...) are always ignored anyway.
 [ignore]
 classes = []
 processes = []

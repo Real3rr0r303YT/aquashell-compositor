@@ -14,7 +14,12 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! `aquashell.toml` loading, defaults and live-reload bookkeeping.
+//! `aquashell.toml` loading, defaults, validation and live-reload bookkeeping.
+//!
+//! The schema is intentionally "rice-friendly": almost every size, gap,
+//! radius, color and position is configurable, but every value is validated
+//! and clamped so a typo can never break the desktop. Invalid files are
+//! rejected as a whole and the last working configuration stays active.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -26,18 +31,24 @@ use serde::Deserialize;
 /// The example configuration shipped with the repository, written to disk on first start.
 pub const DEFAULT_CONFIG: &str = include_str!("../../../config/aquashell.toml");
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 pub struct Config {
     pub general: General,
-    pub theme: Theme,
+    #[serde(alias = "theme")]
+    pub appearance: Appearance,
+    pub icons: Icons,
     pub topbar: TopBar,
     pub dock: Dock,
+    pub finder: Finder,
+    pub launcher: Launcher,
     pub windows: Windows,
     pub animations: Animations,
-    pub launcher: Launcher,
     pub keybindings: Keybindings,
+    /// Free-form key bindings: `[[bind]]` tables.
+    pub bind: Vec<Bind>,
+    /// Window rules: `[[rules]]` tables.
+    pub rules: Vec<Rule>,
     pub ignore: Ignore,
 }
 
@@ -47,14 +58,35 @@ pub struct General {
     pub hide_taskbar: bool,
     pub show_support_link: bool,
     pub log_level: String,
+    /// Open the Applications Finder instead of the Windows Start menu when
+    /// the Windows key is pressed on its own.
+    pub intercept_start_menu: bool,
+    /// Also replace Ctrl+Esc (the other Start menu shortcut).
+    pub intercept_ctrl_esc: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Theme {
+pub struct Appearance {
+    /// "auto", "light", "dark" or "clear".
     pub mode: String,
     pub font: String,
     pub accent: String,
+    /// "strong" (acrylic), "light" (classic blur) or "off".
+    pub glass_blur: String,
+    /// Solid, opaque surfaces (accessibility / performance).
+    pub reduced_transparency: bool,
+    /// Bright "specular" light edges on glass surfaces.
+    pub specular: bool,
+    /// Default corner radius for all glass surfaces.
+    pub corner_radius: i32,
+    /// Optional glass tints as "#RRGGBBAA".
+    pub tint_light: String,
+    pub tint_dark: String,
+    pub tint_clear: String,
+    /// Optional text color override "#RRGGBB".
+    pub text_color: String,
+    // Legacy v0.1 keys (still accepted).
     pub bar_background: String,
     pub bar_foreground: String,
     pub dock_background: String,
@@ -62,9 +94,25 @@ pub struct Theme {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct Icons {
+    /// "standard", "clear", "tinted" or "dark".
+    pub style: String,
+    /// Draw a uniform rounded "squircle" plate behind every icon.
+    pub plates: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct TopBar {
     pub enabled: bool,
+    /// "top" or "bottom".
+    pub position: String,
     pub height: i32,
+    /// Gap around the bar; > 0 turns it into a floating pill.
+    pub margin: i32,
+    /// Corner radius, -1 = automatic.
+    pub radius: i32,
+    /// Strength of the glass tint, 0.3 .. 1.0.
     pub opacity: f32,
     pub clock_format: String,
     pub show_battery: bool,
@@ -87,12 +135,43 @@ pub struct DockItem {
 #[serde(default, deny_unknown_fields)]
 pub struct Dock {
     pub enabled: bool,
+    /// "bottom", "left" or "right".
+    pub position: String,
     pub icon_size: i32,
+    /// Hover magnification factor (1.0 disables the effect).
     pub magnification: f32,
+    pub spacing: i32,
+    pub padding: i32,
+    /// Corner radius, -1 = automatic.
+    pub radius: i32,
+    /// Distance from the screen edge.
+    #[serde(alias = "margin_bottom")]
+    pub margin: i32,
     pub show_running: bool,
     pub reserve_space: bool,
-    pub margin_bottom: i32,
     pub items: Vec<DockItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Finder {
+    pub icon_size: i32,
+    /// 0 = as many as fit.
+    pub columns: i32,
+    pub spacing: i32,
+    /// Size relative to the screen (0.3 .. 1.0).
+    pub width: f32,
+    pub height: f32,
+    pub radius: i32,
+    pub show_labels: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Launcher {
+    pub width: i32,
+    pub max_results: usize,
+    pub radius: i32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,19 +189,17 @@ pub struct Windows {
 pub struct Animations {
     pub enabled: bool,
     pub duration_ms: u32,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Launcher {
-    pub width: i32,
-    pub max_results: usize,
+    /// "ease-out", "ease-in-out", "linear" or "spring".
+    pub easing: String,
+    /// Open/close animation of the Finder, launcher and popovers.
+    pub overlay_ms: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Keybindings {
     pub launcher: String,
+    pub finder: String,
     pub center: String,
     pub snap_left: String,
     pub snap_right: String,
@@ -131,8 +208,37 @@ pub struct Keybindings {
     pub minimize: String,
     pub toggle_dock: String,
     pub toggle_topbar: String,
+    pub toggle_start_menu: String,
     pub reload_config: String,
     pub safe_exit: String,
+}
+
+/// `[[bind]]`: any key combination to any action.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Bind {
+    pub keys: String,
+    /// An `aquashellctl` command name, or "exec" / "open".
+    pub action: String,
+    /// Program / URL for "exec" and "open".
+    #[serde(default)]
+    pub arg: Option<String>,
+}
+
+/// `[[rules]]`: applied when a matching window appears.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rule {
+    /// Executable name glob, e.g. "code.exe" or "*steam*".
+    pub app: Option<String>,
+    /// Window class glob.
+    pub class: Option<String>,
+    /// Window title glob.
+    pub title: Option<String>,
+    /// "ignore", "center", "snap-left", "snap-right", "fill", "restore" or "float".
+    pub action: Option<String>,
+    /// Per-window corner override (Windows 11): "default", "round", "small", "none".
+    pub corners: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -149,19 +255,38 @@ impl Default for General {
             hide_taskbar: false,
             show_support_link: true,
             log_level: "info".into(),
+            intercept_start_menu: false,
+            intercept_ctrl_esc: true,
         }
     }
 }
 
-impl Default for Theme {
+impl Default for Appearance {
     fn default() -> Self {
         Self {
             mode: "auto".into(),
             font: String::new(),
             accent: "#0A84FF".into(),
+            glass_blur: "strong".into(),
+            reduced_transparency: false,
+            specular: true,
+            corner_radius: 16,
+            tint_light: String::new(),
+            tint_dark: String::new(),
+            tint_clear: String::new(),
+            text_color: String::new(),
             bar_background: String::new(),
             bar_foreground: String::new(),
             dock_background: String::new(),
+        }
+    }
+}
+
+impl Default for Icons {
+    fn default() -> Self {
+        Self {
+            style: "standard".into(),
+            plates: false,
         }
     }
 }
@@ -170,8 +295,11 @@ impl Default for TopBar {
     fn default() -> Self {
         Self {
             enabled: true,
-            height: 28,
-            opacity: 0.94,
+            position: "top".into(),
+            height: 30,
+            margin: 0,
+            radius: -1,
+            opacity: 1.0,
             clock_format: "%a %d %b  %H:%M".into(),
             show_battery: true,
             show_window_title: true,
@@ -183,12 +311,40 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             enabled: true,
+            position: "bottom".into(),
             icon_size: 48,
             magnification: 1.6,
+            spacing: 6,
+            padding: 9,
+            radius: -1,
+            margin: 8,
             show_running: true,
             reserve_space: false,
-            margin_bottom: 8,
             items: Vec::new(),
+        }
+    }
+}
+
+impl Default for Finder {
+    fn default() -> Self {
+        Self {
+            icon_size: 72,
+            columns: 0,
+            spacing: 26,
+            width: 0.82,
+            height: 0.82,
+            radius: -1,
+            show_labels: true,
+        }
+    }
+}
+
+impl Default for Launcher {
+    fn default() -> Self {
+        Self {
+            width: 640,
+            max_results: 8,
+            radius: -1,
         }
     }
 }
@@ -210,15 +366,8 @@ impl Default for Animations {
         Self {
             enabled: true,
             duration_ms: 180,
-        }
-    }
-}
-
-impl Default for Launcher {
-    fn default() -> Self {
-        Self {
-            width: 640,
-            max_results: 8,
+            easing: "ease-out".into(),
+            overlay_ms: 160,
         }
     }
 }
@@ -227,6 +376,7 @@ impl Default for Keybindings {
     fn default() -> Self {
         Self {
             launcher: "alt+space".into(),
+            finder: "ctrl+alt+a".into(),
             center: "ctrl+alt+c".into(),
             snap_left: "ctrl+alt+left".into(),
             snap_right: "ctrl+alt+right".into(),
@@ -235,33 +385,174 @@ impl Default for Keybindings {
             minimize: "ctrl+alt+m".into(),
             toggle_dock: "ctrl+alt+d".into(),
             toggle_topbar: "ctrl+alt+t".into(),
+            toggle_start_menu: "ctrl+alt+shift+s".into(),
             reload_config: "ctrl+alt+r".into(),
             safe_exit: "ctrl+alt+shift+q".into(),
         }
     }
 }
 
+/// Actions a `[[rules]]` entry may use.
+pub const RULE_ACTIONS: &[&str] = &[
+    "ignore",
+    "center",
+    "snap-left",
+    "snap-right",
+    "fill",
+    "restore",
+    "float",
+];
+
+fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<(), String> {
+    if allowed.iter().any(|a| a.eq_ignore_ascii_case(value.trim())) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{field} = \"{value}\" is not valid (expected one of: {})",
+            allowed.join(", ")
+        ))
+    }
+}
+
 impl Config {
-    /// Parses and validates a configuration string.
+    /// Parses, validates and clamps a configuration string.
     pub fn parse(text: &str) -> Result<Config, String> {
         let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        cfg.validate()?;
         cfg.sanitize();
         Ok(cfg)
     }
 
+    /// Rejects values that would otherwise be silently misread.
+    fn validate(&self) -> Result<(), String> {
+        one_of(
+            "appearance.mode",
+            &self.appearance.mode,
+            &["auto", "light", "dark", "clear"],
+        )?;
+        one_of(
+            "appearance.glass_blur",
+            &self.appearance.glass_blur,
+            &["strong", "light", "off"],
+        )?;
+        one_of(
+            "icons.style",
+            &self.icons.style,
+            &["standard", "clear", "tinted", "dark"],
+        )?;
+        one_of("topbar.position", &self.topbar.position, &["top", "bottom"])?;
+        one_of(
+            "dock.position",
+            &self.dock.position,
+            &["bottom", "left", "right"],
+        )?;
+        one_of(
+            "animations.easing",
+            &self.animations.easing,
+            &["ease-out", "ease-in-out", "linear", "spring"],
+        )?;
+        one_of(
+            "windows.corner_preference",
+            &self.windows.corner_preference,
+            &["default", "round", "small", "none"],
+        )?;
+        for (i, rule) in self.rules.iter().enumerate() {
+            if rule.app.is_none() && rule.class.is_none() && rule.title.is_none() {
+                return Err(format!(
+                    "rules[{i}] needs at least one of app, class or title"
+                ));
+            }
+            if let Some(a) = &rule.action {
+                one_of(&format!("rules[{i}].action"), a, RULE_ACTIONS)?;
+            }
+            if let Some(c) = &rule.corners {
+                one_of(
+                    &format!("rules[{i}].corners"),
+                    c,
+                    &["default", "round", "small", "none"],
+                )?;
+            }
+        }
+        for (i, b) in self.bind.iter().enumerate() {
+            if crate::hotkeys::parse(&b.keys).is_none() {
+                return Err(format!(
+                    "bind[{i}].keys = \"{}\" is not a valid key combination",
+                    b.keys
+                ));
+            }
+            match b.action.as_str() {
+                "exec" | "open" => {
+                    if b.arg.as_deref().map_or(true, |a| a.trim().is_empty()) {
+                        return Err(format!(
+                            "bind[{i}] with action \"{}\" needs an arg",
+                            b.action
+                        ));
+                    }
+                }
+                other => {
+                    other
+                        .parse::<aquashell_ipc::Command>()
+                        .map_err(|e| format!("bind[{i}].action: {e}"))?;
+                }
+            }
+        }
+        for color in [
+            &self.appearance.accent,
+            &self.appearance.text_color,
+            &self.appearance.tint_light,
+            &self.appearance.tint_dark,
+            &self.appearance.tint_clear,
+            &self.appearance.bar_background,
+            &self.appearance.bar_foreground,
+            &self.appearance.dock_background,
+            &self.windows.active_border_color,
+        ] {
+            if !color.trim().is_empty() && parse_rgba(color).is_none() {
+                return Err(format!(
+                    "\"{color}\" is not a color (use #RRGGBB or #RRGGBBAA)"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Clamps values into safe ranges so a typo can never break the desktop.
     fn sanitize(&mut self) {
+        self.appearance.corner_radius = self.appearance.corner_radius.clamp(0, 40);
         self.topbar.height = self.topbar.height.clamp(20, 64);
+        self.topbar.margin = self.topbar.margin.clamp(0, 60);
+        self.topbar.radius = self.topbar.radius.clamp(-1, 40);
         self.topbar.opacity = self.topbar.opacity.clamp(0.3, 1.0);
         self.dock.icon_size = self.dock.icon_size.clamp(16, 128);
         self.dock.magnification = self.dock.magnification.clamp(1.0, 2.5);
-        self.dock.margin_bottom = self.dock.margin_bottom.clamp(0, 200);
+        self.dock.spacing = self.dock.spacing.clamp(0, 40);
+        self.dock.padding = self.dock.padding.clamp(2, 40);
+        self.dock.radius = self.dock.radius.clamp(-1, 60);
+        self.dock.margin = self.dock.margin.clamp(0, 200);
+        self.finder.icon_size = self.finder.icon_size.clamp(32, 160);
+        self.finder.columns = self.finder.columns.clamp(0, 16);
+        self.finder.spacing = self.finder.spacing.clamp(4, 80);
+        self.finder.width = self.finder.width.clamp(0.3, 1.0);
+        self.finder.height = self.finder.height.clamp(0.3, 1.0);
+        self.finder.radius = self.finder.radius.clamp(-1, 60);
+        self.launcher.width = self.launcher.width.clamp(320, 1600);
+        self.launcher.max_results = self.launcher.max_results.clamp(1, 20);
+        self.launcher.radius = self.launcher.radius.clamp(-1, 40);
         self.windows.gap = self.windows.gap.clamp(0, 100);
         self.windows.restore_width = self.windows.restore_width.clamp(0.2, 1.0);
         self.windows.restore_height = self.windows.restore_height.clamp(0.2, 1.0);
         self.animations.duration_ms = self.animations.duration_ms.clamp(0, 1000);
-        self.launcher.width = self.launcher.width.clamp(320, 1600);
-        self.launcher.max_results = self.launcher.max_results.clamp(1, 20);
+        self.animations.overlay_ms = self.animations.overlay_ms.clamp(0, 1000);
+        for s in [
+            &mut self.appearance.mode,
+            &mut self.appearance.glass_blur,
+            &mut self.icons.style,
+            &mut self.topbar.position,
+            &mut self.dock.position,
+            &mut self.animations.easing,
+        ] {
+            *s = s.trim().to_ascii_lowercase();
+        }
     }
 
     pub fn log_level(&self) -> log::LevelFilter {
@@ -273,17 +564,32 @@ impl Config {
             _ => log::LevelFilter::Info,
         }
     }
+
+    /// Effective radius: explicit value or the global default.
+    pub fn radius(&self, explicit: i32) -> i32 {
+        if explicit >= 0 {
+            explicit
+        } else {
+            self.appearance.corner_radius
+        }
+    }
+}
+
+/// Parses `#RRGGBB` or `#RRGGBBAA` into `(r, g, b, a)`.
+pub fn parse_rgba(s: &str) -> Option<(u8, u8, u8, u8)> {
+    let hex = s.trim().strip_prefix('#')?;
+    let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
+    match hex.len() {
+        6 => Some((byte(0)?, byte(2)?, byte(4)?, 255)),
+        8 => Some((byte(0)?, byte(2)?, byte(4)?, byte(6)?)),
+        _ => None,
+    }
 }
 
 /// Parses `#RRGGBB` into a Win32 `COLORREF` (0x00BBGGRR).
 pub fn parse_color(s: &str) -> Option<u32> {
-    let hex = s.trim().strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    let v = u32::from_str_radix(hex, 16).ok()?;
-    let (r, g, b) = ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
-    Some(r | (g << 8) | (b << 16))
+    let (r, g, b, _) = parse_rgba(s)?;
+    Some(r as u32 | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
 // ---------------------------------------------------------------------------
@@ -415,11 +721,13 @@ mod tests {
     fn shipped_config_is_valid() {
         let cfg = Config::parse(DEFAULT_CONFIG).expect("config/aquashell.toml must parse");
         assert!(!cfg.dock.items.is_empty());
+        assert!(!cfg.rules.is_empty());
     }
 
     #[test]
     fn colors() {
         assert_eq!(parse_color("#0A84FF"), Some(0x00FF840A));
+        assert_eq!(parse_rgba("#11223380"), Some((0x11, 0x22, 0x33, 0x80)));
         assert_eq!(parse_color("nope"), None);
     }
 
@@ -427,5 +735,35 @@ mod tests {
     fn values_are_clamped() {
         let cfg = Config::parse("[topbar]\nheight = 999\n").unwrap();
         assert_eq!(cfg.topbar.height, 64);
+    }
+
+    #[test]
+    fn legacy_theme_section_still_works() {
+        let cfg = Config::parse("[theme]\nmode = \"dark\"\n[dock]\nmargin_bottom = 20\n").unwrap();
+        assert_eq!(cfg.appearance.mode, "dark");
+        assert_eq!(cfg.dock.margin, 20);
+    }
+
+    #[test]
+    fn typos_are_rejected() {
+        assert!(Config::parse("[appearance]\nmode = \"darkk\"\n").is_err());
+        assert!(Config::parse("[[rules]]\napp = \"x.exe\"\naction = \"explode\"\n").is_err());
+        assert!(Config::parse("[[rules]]\naction = \"center\"\n").is_err());
+        assert!(Config::parse("[[bind]]\nkeys = \"ctrl+banana\"\naction = \"center\"\n").is_err());
+        assert!(Config::parse("[[bind]]\nkeys = \"ctrl+alt+1\"\naction = \"exec\"\n").is_err());
+        assert!(Config::parse("[[bind]]\nkeys = \"ctrl+alt+1\"\naction = \"dance\"\n").is_err());
+        assert!(Config::parse("[appearance]\naccent = \"blue\"\n").is_err());
+    }
+
+    #[test]
+    fn binds_and_rules_parse() {
+        let cfg = Config::parse(
+            "[[bind]]\nkeys = \"ctrl+alt+1\"\naction = \"exec\"\narg = \"wt.exe\"\n\
+             [[bind]]\nkeys = \"ctrl+alt+2\"\naction = \"finder\"\n\
+             [[rules]]\napp = \"*steam*\"\naction = \"ignore\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.bind.len(), 2);
+        assert_eq!(cfg.rules[0].action.as_deref(), Some("ignore"));
     }
 }

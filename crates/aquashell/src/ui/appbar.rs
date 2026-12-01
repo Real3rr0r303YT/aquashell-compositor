@@ -36,6 +36,8 @@ const ABM_SETPOS: u32 = 0x3;
 pub enum Edge {
     Top,
     Bottom,
+    Left,
+    Right,
 }
 
 fn data(hwnd: HWND) -> APPBARDATA {
@@ -64,7 +66,9 @@ fn request(hwnd: HWND, edge: Edge, thickness: i32) -> APPBARDATA {
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let mut abd = data(hwnd);
     abd.uEdge = match edge {
+        Edge::Left => 0,   // ABE_LEFT
         Edge::Top => 1,    // ABE_TOP
+        Edge::Right => 2,  // ABE_RIGHT
         Edge::Bottom => 3, // ABE_BOTTOM
     };
     abd.rc = match edge {
@@ -80,6 +84,18 @@ fn request(hwnd: HWND, edge: Edge, thickness: i32) -> APPBARDATA {
             right: sw,
             bottom: sh,
         },
+        Edge::Left => RECT {
+            left: 0,
+            top: 0,
+            right: thickness,
+            bottom: sh,
+        },
+        Edge::Right => RECT {
+            left: sw - thickness,
+            top: 0,
+            right: sw,
+            bottom: sh,
+        },
     };
     abd
 }
@@ -88,6 +104,8 @@ fn clamp(rc: &mut RECT, edge: Edge, thickness: i32) {
     match edge {
         Edge::Top => rc.bottom = rc.top + thickness,
         Edge::Bottom => rc.top = rc.bottom - thickness,
+        Edge::Left => rc.right = rc.left + thickness,
+        Edge::Right => rc.left = rc.right - thickness,
     }
 }
 

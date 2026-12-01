@@ -22,6 +22,7 @@
 
 pub mod actions;
 pub mod filter;
+pub mod rules;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -93,6 +94,7 @@ struct Registry {
 
 thread_local! {
     static REG: RefCell<Registry> = RefCell::new(Registry::default());
+    static SCANNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // ---------------------------------------------------------------------------
@@ -147,7 +149,9 @@ fn inspect(hwnd: HWND) -> Option<WinInfo> {
         return None;
     }
     let cfg = config::current();
-    if filter::is_user_ignored(&cfg.ignore, &class, &exe_name, &title) {
+    if filter::is_user_ignored(&cfg.ignore, &class, &exe_name, &title)
+        || rules::is_ignored(&exe_name, &class, &title)
+    {
         return None;
     }
     Some(WinInfo {
@@ -160,9 +164,11 @@ fn inspect(hwnd: HWND) -> Option<WinInfo> {
     })
 }
 
-fn style_window(reg: &mut Registry, hwnd: HWND) {
+fn style_window(reg: &mut Registry, hwnd: HWND, info: &WinInfo) {
     let cfg = config::current();
-    let pref = crate::dwm::corner_from_str(&cfg.windows.corner_preference);
+    let wanted = rules::corners(&info.exe_name, &info.class, &info.title)
+        .unwrap_or_else(|| cfg.windows.corner_preference.clone());
+    let pref = crate::dwm::corner_from_str(&wanted);
     if pref != 0 && crate::dwm::set_corner_preference(hwnd, pref) {
         reg.styled.insert(hwnd as isize);
     }
@@ -185,10 +191,13 @@ fn track(hwnd: HWND) -> bool {
     );
     REG.with(|r| {
         let mut reg = r.borrow_mut();
-        style_window(&mut reg, hwnd);
+        style_window(&mut reg, hwnd, &info);
         reg.mru.push(key);
-        reg.windows.insert(key, info);
+        reg.windows.insert(key, info.clone());
     });
+    if !SCANNING.with(|s| s.get()) {
+        rules::on_new_window(&info);
+    }
     true
 }
 
@@ -221,7 +230,10 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, _lparam: LPARAM) -> i32 {
 
 /// Scans all existing windows. Call once at startup (and after config reloads).
 pub fn scan() {
+    // Rules only apply to windows that appear later, not to existing ones.
+    SCANNING.with(|s| s.set(true));
     unsafe { EnumWindows(Some(enum_proc), 0) };
+    SCANNING.with(|s| s.set(false));
     set_foreground(unsafe { GetForegroundWindow() });
     log::info!(
         "tracking {} windows",

@@ -14,37 +14,36 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The dock: pinned and running applications with hover magnification.
+//! The dock: pinned and running applications on a liquid-glass shelf with
+//! hover magnification, docked to the bottom, left or right screen edge.
 //!
-//! The window is sized for the fully magnified state; a rounded window
-//! region ("shelf") grows and shrinks smoothly with the icons, so no
-//! per-pixel alpha is needed and it works identically on Windows 10 and 11.
+//! The window is sized for the fully magnified state; its region (and with
+//! it the blurred backdrop) follows the shelf and the hover label, so the
+//! glass grows and shrinks smoothly with the icons.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, Ellipse,
-    EndPaint, GetStockObject, InvalidateRect, SelectObject, SetWindowRgn, HGDIOBJ, NULL_PEN,
-    PAINTSTRUCT,
+    ClientToScreen, CombineRgn, CreateRoundRectRgn, DeleteObject, InvalidateRect, SetWindowRgn,
+    HGDIOBJ, RGN_OR,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, GetClientRect,
-    IsIconic, KillTimer, LoadIconW, PrivateExtractIconsW, SetForegroundWindow, SetTimer,
-    SetWindowPos, ShowWindow, ShowWindowAsync, DI_NORMAL, HICON, HWND_TOPMOST, IDI_APPLICATION,
-    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WM_ERASEBKGND,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsIconic, KillTimer, SetForegroundWindow,
+    SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync, HWND_TOPMOST, MA_NOACTIVATE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WM_ERASEBKGND, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::appbar::{self, Edge, WM_APPBAR};
-use super::menu::{self, Entry as MenuEntry};
-use super::{dpi, fill, palette, point_from_lparam, round_rect, BackBuffer, HwndSlot};
+use super::canvas::{Align, Canvas, Rgba};
+use super::popover::{self, Entry as MenuEntry};
+use super::{dpi, point_from_lparam, Font, HwndSlot};
 use crate::config::{self, DockItem};
 use crate::os;
 
@@ -62,7 +61,8 @@ struct Item {
     /// Lower-case executable name used to match running windows.
     exe_key: String,
     running: bool,
-    icon: HICON,
+    /// Icon source for `ui::icons` ("path:..." / "app:...").
+    icon: String,
 }
 
 #[derive(Default)]
@@ -70,16 +70,15 @@ struct State {
     enabled: bool,
     items: Vec<Item>,
     scales: Vec<f32>,
-    hover_x: Option<i32>,
+    /// Mouse position along the dock's main axis.
+    hover: Option<i32>,
     tracking: bool,
     /// Index of the first unpinned (running-only) item, if any.
     separator: Option<usize>,
     win_w: i32,
     win_h: i32,
-    last_shelf: Option<RECT>,
+    last_shape: Option<(RECT, Option<RECT>)>,
     pulse: Option<(String, Instant)>,
-    /// Icon cache: source path (lower-case) -> (icon, owned by us).
-    icons: HashMap<String, (isize, bool)>,
     appbar: bool,
     fullscreen: bool,
 }
@@ -93,8 +92,23 @@ fn hwnd() -> HWND {
     HWND_.with(|h| h.get())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Bottom,
+    Left,
+    Right,
+}
+
+fn side() -> Side {
+    match config::current().dock.position.as_str() {
+        "left" => Side::Left,
+        "right" => Side::Right,
+        _ => Side::Bottom,
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Items & icons
+// Items
 // ---------------------------------------------------------------------------
 
 /// Maps launch targets to the executable that actually owns their windows.
@@ -115,45 +129,39 @@ fn exe_key_for(path: &str) -> String {
     }
 }
 
-fn icon_source_for(item: &DockItem) -> Option<String> {
+fn icon_source_for(item: &DockItem, running_path: Option<&String>) -> String {
     if let Some(icon) = &item.icon {
-        return Some(icon.clone());
+        return format!("path:{icon}");
     }
     let lower = item.path.to_ascii_lowercase();
     if lower.starts_with("ms-settings:") {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-        return Some(format!(
-            r"{windir}\ImmersiveControlPanel\SystemSettings.exe"
-        ));
+        return format!(r"path:{windir}\ImmersiveControlPanel\SystemSettings.exe");
     }
-    os::resolve_exe(&item.path)
-}
-
-fn load_icon(cache: &mut HashMap<String, (isize, bool)>, source: Option<&str>, size: i32) -> HICON {
-    if let Some(src) = source {
-        let key = src.to_ascii_lowercase();
-        if let Some((h, _)) = cache.get(&key) {
-            return *h as HICON;
+    // App execution aliases (e.g. wt.exe) have no icon of their own: use the
+    // Start app with the same name, or the running process.
+    let resolved = os::resolve_exe(&item.path);
+    let is_alias = resolved
+        .as_deref()
+        .map_or(true, |s| s.to_ascii_lowercase().contains(r"\windowsapps\"));
+    if is_alias {
+        let apps = crate::apps::snapshot();
+        if let Some(app) = apps
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&item.name))
+        {
+            return app.icon_source();
         }
-        let path = os::wide(src);
-        let mut icon: HICON = std::ptr::null_mut();
-        let mut id = 0u32;
-        let n =
-            unsafe { PrivateExtractIconsW(path.as_ptr(), 0, size, size, &mut icon, &mut id, 1, 0) };
-        if n > 0 && n != u32::MAX && !icon.is_null() {
-            cache.insert(key, (icon as isize, true));
-            return icon;
+        if let Some(p) = running_path {
+            return format!("path:{p}");
         }
-        log::debug!("no icon in {src}");
     }
-    // Shared system icon: must never be destroyed.
-    unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
+    format!("path:{}", resolved.unwrap_or_else(|| item.path.clone()))
 }
 
 /// Rebuilds the item list from the config and the running windows.
 fn rebuild(state: &mut State) {
     let cfg = config::current();
-    let icon_px = (dpi(cfg.dock.icon_size) as f32 * cfg.dock.magnification).round() as i32;
     let running = crate::wm::running_apps();
     let mut items = Vec::new();
     for item in &cfg.dock.items {
@@ -162,22 +170,13 @@ fn rebuild(state: &mut State) {
             .iter()
             .find(|(n, _)| !exe_key.is_empty() && *n == exe_key)
             .map(|(_, p)| p.clone());
-        let mut source = icon_source_for(item);
-        // App execution aliases (e.g. wt.exe) have no icon; prefer the live process.
-        if source
-            .as_deref()
-            .map_or(true, |s| s.to_ascii_lowercase().contains(r"\windowsapps\"))
-        {
-            source = running_path.clone().or(source);
-        }
-        let icon = load_icon(&mut state.icons, source.as_deref(), icon_px);
         items.push(Item {
             name: item.name.clone(),
             launch: item.path.clone(),
             args: item.args.clone(),
             running: running_path.is_some(),
+            icon: icon_source_for(item, running_path.as_ref()),
             exe_key,
-            icon,
         });
     }
     let pinned = items.len();
@@ -186,14 +185,13 @@ fn rebuild(state: &mut State) {
             if items.iter().any(|i| i.exe_key == *exe) {
                 continue;
             }
-            let icon = load_icon(&mut state.icons, Some(path), icon_px);
             items.push(Item {
                 name: os::app_display_name(path),
                 launch: path.clone(),
                 args: None,
                 exe_key: exe.clone(),
                 running: true,
-                icon,
+                icon: format!("path:{path}"),
             });
         }
     }
@@ -203,65 +201,99 @@ fn rebuild(state: &mut State) {
 }
 
 // ---------------------------------------------------------------------------
-// Layout
+// Layout (computed along the dock's main axis, then mapped to the side)
 // ---------------------------------------------------------------------------
 
 struct Metrics {
     base: f32,
-    pad: i32,
-    gap: i32,
-    dot: i32,
-    sep: i32,
+    pad: f32,
+    gap: f32,
+    dot: f32,
+    sep: f32,
     mag: f32,
+    label_h: f32,
+    radius: f32,
 }
 
 fn metrics() -> Metrics {
     let cfg = config::current();
+    let base = dpi(cfg.dock.icon_size) as f32;
+    let pad = dpi(cfg.dock.padding) as f32;
     Metrics {
-        base: dpi(cfg.dock.icon_size) as f32,
-        pad: dpi(8),
-        gap: dpi(6),
-        dot: dpi(7),
-        sep: dpi(14),
+        base,
+        pad,
+        gap: dpi(cfg.dock.spacing) as f32,
+        dot: dpi(7) as f32,
+        sep: dpi(14) as f32,
         mag: cfg.dock.magnification,
+        label_h: dpi(26) as f32,
+        radius: if cfg.dock.radius >= 0 {
+            dpi(cfg.dock.radius) as f32
+        } else {
+            (base + 2.0 * pad) * 0.42
+        },
     }
 }
 
-/// Icon rectangles (client coords) for given scales, plus the shelf rect.
-fn layout(state: &State, scales: &[f32], m: &Metrics) -> (Vec<RECT>, RECT) {
+/// A rect in (main axis, cross axis) coordinates: `v` grows away from the screen edge.
+#[derive(Clone, Copy)]
+struct Local {
+    u: f32,
+    v: f32,
+    len_u: f32,
+    len_v: f32,
+}
+
+fn to_window(state: &State, l: Local) -> (f32, f32, f32, f32) {
+    let (w, h) = (state.win_w as f32, state.win_h as f32);
+    match side() {
+        Side::Bottom => (l.u, h - l.v - l.len_v, l.len_u, l.len_v),
+        Side::Left => (l.v, l.u, l.len_v, l.len_u),
+        Side::Right => (w - l.v - l.len_v, l.u, l.len_v, l.len_u),
+    }
+}
+
+fn main_len(state: &State) -> f32 {
+    if side() == Side::Bottom {
+        state.win_w as f32
+    } else {
+        state.win_h as f32
+    }
+}
+
+/// Icon rects (local) and the shelf rect (local) for the given scales.
+fn layout(state: &State, scales: &[f32], m: &Metrics) -> (Vec<Local>, Local) {
     let n = scales.len();
-    let widths: Vec<i32> = scales.iter().map(|s| (m.base * s).round() as i32).collect();
-    let sep = if state.separator.is_some() { m.sep } else { 0 };
-    let content = widths.iter().sum::<i32>() + m.gap * (n.saturating_sub(1) as i32) + sep;
-    let total = content + 2 * m.pad;
-    let tallest = widths
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(m.base as i32)
-        .max(m.base as i32);
-    let shelf_h = tallest + 2 * m.pad + m.dot;
-    let left = (state.win_w - total) / 2;
-    let shelf = RECT {
-        left,
-        top: state.win_h - shelf_h,
-        right: left + total,
-        bottom: state.win_h,
+    let sizes: Vec<f32> = scales.iter().map(|s| (m.base * s).round()).collect();
+    let sep = if state.separator.is_some() {
+        m.sep
+    } else {
+        0.0
     };
-    let mut x = left + m.pad;
+    let content = sizes.iter().sum::<f32>() + m.gap * n.saturating_sub(1) as f32 + sep;
+    let total = content + 2.0 * m.pad;
+    let tallest = sizes.iter().copied().fold(m.base, f32::max);
+    let shelf_v = tallest + 2.0 * m.pad + m.dot;
+    let start = ((main_len(state) - total) / 2.0).round();
+    let shelf = Local {
+        u: start,
+        v: 0.0,
+        len_u: total,
+        len_v: shelf_v,
+    };
+    let mut u = start + m.pad;
     let mut rects = Vec::with_capacity(n);
-    for (i, w) in widths.iter().enumerate() {
+    for (i, s) in sizes.iter().enumerate() {
         if Some(i) == state.separator {
-            x += sep;
+            u += sep;
         }
-        let bottom = state.win_h - m.pad - m.dot;
-        rects.push(RECT {
-            left: x,
-            top: bottom - w,
-            right: x + w,
-            bottom,
+        rects.push(Local {
+            u,
+            v: m.pad + m.dot,
+            len_u: *s,
+            len_v: *s,
         });
-        x += w + m.gap;
+        u += s + m.gap;
     }
     (rects, shelf)
 }
@@ -269,7 +301,7 @@ fn layout(state: &State, scales: &[f32], m: &Metrics) -> (Vec<RECT>, RECT) {
 /// Target magnification per icon for the current mouse position.
 fn target_scales(state: &State, m: &Metrics) -> Vec<f32> {
     let n = state.items.len();
-    let Some(mx) = state.hover_x else {
+    let Some(mouse) = state.hover else {
         return vec![1.0; n];
     };
     // Distances are measured on the un-magnified layout to avoid feedback.
@@ -277,79 +309,195 @@ fn target_scales(state: &State, m: &Metrics) -> Vec<f32> {
     let range = m.base * 2.5;
     rest.iter()
         .map(|r| {
-            let center = (r.left + r.right) as f32 / 2.0;
-            let d = ((mx as f32 - center).abs() / range).min(1.0);
+            let center = r.u + r.len_u / 2.0;
+            let d = ((mouse as f32 - center).abs() / range).min(1.0);
             let falloff = (1.0 + (std::f32::consts::PI * d).cos()) / 2.0;
             1.0 + (m.mag - 1.0) * falloff
         })
         .collect()
 }
 
-fn update_region(state: &mut State, shelf: RECT) {
-    if state.last_shelf.is_some_and(|s| appbar::same(&s, &shelf)) {
+fn hovered_index(state: &State, m: &Metrics) -> Option<usize> {
+    let mouse = state.hover? as f32;
+    let (rects, _) = layout(state, &state.scales, m);
+    rects
+        .iter()
+        .position(|r| mouse >= r.u - m.gap / 2.0 && mouse < r.u + r.len_u + m.gap / 2.0)
+}
+
+/// Label pill (local coords) beyond the hovered icon.
+fn label_rect(state: &State, m: &Metrics, font: &Font) -> Option<(usize, Local)> {
+    let i = hovered_index(state, m)?;
+    let (rects, _) = layout(state, &state.scales, m);
+    let r = rects[i];
+    let (tw, _) = Canvas::measure(&state.items[i].name, font);
+    let w = tw as f32 + dpi(22) as f32;
+    let h = m.label_h;
+    let v = r.v + r.len_v + dpi(8) as f32;
+    Some(match side() {
+        Side::Bottom => (
+            i,
+            Local {
+                u: (r.u + r.len_u / 2.0 - w / 2.0).round(),
+                v,
+                len_u: w,
+                len_v: h,
+            },
+        ),
+        // Vertical docks: the label sits beside the icon, centered on it.
+        _ => (
+            i,
+            Local {
+                u: (r.u + r.len_u / 2.0 - h / 2.0).round(),
+                v,
+                len_u: h,
+                len_v: w,
+            },
+        ),
+    })
+}
+
+fn update_region(state: &mut State, shelf: Local, label: Option<Local>) {
+    let m = metrics();
+    let to_rect = |l: Local| {
+        let (x, y, w, h) = to_window(state, l);
+        RECT {
+            left: x.round() as i32,
+            top: y.round() as i32,
+            right: (x + w).round() as i32,
+            bottom: (y + h).round() as i32,
+        }
+    };
+    let shelf_rc = to_rect(shelf);
+    let label_rc = label.map(to_rect);
+    let same = state.last_shape.is_some_and(|(s, l)| {
+        appbar::same(&s, &shelf_rc)
+            && match (l, label_rc) {
+                (None, None) => true,
+                (Some(a), Some(b)) => appbar::same(&a, &b),
+                _ => false,
+            }
+    });
+    if same {
         return;
     }
-    state.last_shelf = Some(shelf);
-    let r = dpi(18);
+    state.last_shape = Some((shelf_rc, label_rc));
     unsafe {
+        let d = (m.radius * 2.0) as i32;
         let rgn = CreateRoundRectRgn(
-            shelf.left,
-            shelf.top,
-            shelf.right + 1,
-            shelf.bottom + 1,
-            r,
-            r,
+            shelf_rc.left,
+            shelf_rc.top,
+            shelf_rc.right + 1,
+            shelf_rc.bottom + 1,
+            d,
+            d,
         );
+        if let Some(l) = label_rc {
+            let lh = (l.bottom - l.top).min(l.right - l.left);
+            let extra = CreateRoundRectRgn(l.left, l.top, l.right + 1, l.bottom + 1, lh, lh);
+            CombineRgn(rgn, rgn, extra, RGN_OR);
+            DeleteObject(extra as HGDIOBJ);
+        }
         // The system owns the region after this call.
         SetWindowRgn(hwnd(), rgn, 1);
     }
 }
 
-/// Resizes and places the dock window at the bottom center of the primary monitor.
+fn label_font() -> Font {
+    Font::new(dpi(13), 500)
+}
+
+fn refresh_shape(state: &mut State) {
+    let m = metrics();
+    let scales = state.scales.clone();
+    let (_, shelf) = layout(state, &scales, &m);
+    let label = label_rect(state, &m, &label_font()).map(|(_, l)| l);
+    update_region(state, shelf, label);
+}
+
+/// Resizes and places the dock window on its screen edge.
 fn place(state: &mut State) {
     let h = hwnd();
     let cfg = config::current();
     let m = metrics();
+    let s = side();
     let n = state.items.len().max(1) as f32;
     let extra = (m.mag - 1.0) * m.base * 3.0;
-    state.win_w =
-        (n * m.base + (n - 1.0) * m.gap as f32 + 2.0 * m.pad as f32 + m.sep as f32 + extra).ceil()
-            as i32;
-    state.win_h = (m.base * m.mag).ceil() as i32 + 2 * m.pad + m.dot;
-    let rest_h = m.base as i32 + 2 * m.pad + m.dot;
-    let margin = dpi(cfg.dock.margin_bottom);
-
-    let bottom = if cfg.dock.reserve_space {
+    let main = (n * m.base + (n - 1.0) * m.gap + 2.0 * m.pad + m.sep + extra).ceil() as i32;
+    let cross_core = (m.base * m.mag).ceil() as i32 + 2 * m.pad as i32 + m.dot as i32;
+    let cross = cross_core
+        + dpi(8)
+        + if s == Side::Bottom {
+            m.label_h as i32
+        } else {
+            dpi(220)
+        };
+    let rest = m.base as i32 + 2 * m.pad as i32 + m.dot as i32;
+    let margin = dpi(cfg.dock.margin);
+    let edge = match s {
+        Side::Bottom => Edge::Bottom,
+        Side::Left => Edge::Left,
+        Side::Right => Edge::Right,
+    };
+    let work = os::work_area();
+    let reserved = if cfg.dock.reserve_space {
         if !state.appbar {
             appbar::register(h);
             state.appbar = true;
         }
-        appbar::reserve(h, Edge::Bottom, rest_h + margin).bottom
+        Some(appbar::reserve(h, edge, rest + margin))
     } else {
         if state.appbar {
             appbar::remove(h);
             state.appbar = false;
         }
-        os::work_area().bottom
+        None
     };
-    let screen = os::work_area();
-    let x = screen.left + (os::rect_w(&screen) - state.win_w) / 2;
-    let y = bottom - margin - state.win_h;
-    state.last_shelf = None;
+    let (x, y, w, hgt) = match s {
+        Side::Bottom => {
+            let bottom = reserved.map_or(work.bottom, |r| r.bottom);
+            (
+                work.left + (os::rect_w(&work) - main) / 2,
+                bottom - margin - cross,
+                main,
+                cross,
+            )
+        }
+        Side::Left => {
+            let left = reserved.map_or(work.left, |r| r.left);
+            (
+                left + margin,
+                work.top + (os::rect_h(&work) - main) / 2,
+                cross,
+                main,
+            )
+        }
+        Side::Right => {
+            let right = reserved.map_or(work.right, |r| r.right);
+            (
+                right - margin - cross,
+                work.top + (os::rect_h(&work) - main) / 2,
+                cross,
+                main,
+            )
+        }
+    };
+    state.win_w = w;
+    state.win_h = hgt;
+    state.last_shape = None;
     unsafe {
         SetWindowPos(
             h,
             HWND_TOPMOST,
             x,
             y,
-            state.win_w,
-            state.win_h,
+            w,
+            hgt,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
-    let scales = state.scales.clone();
-    let (_, shelf) = layout(state, &scales, &m);
-    update_region(state, shelf);
+    super::apply_backdrop(h);
+    refresh_shape(state);
     unsafe { InvalidateRect(h, std::ptr::null(), 0) };
 }
 
@@ -393,10 +541,13 @@ pub fn apply_config() {
     let _ = STATE.with(|s| {
         s.try_borrow_mut().map(|mut st| {
             st.enabled = enabled;
-            // Icon size may have changed: drop the cache.
-            free_icons(&mut st);
+            // The edge may have changed: start from a clean app bar state.
+            if st.appbar {
+                appbar::remove(h);
+                st.appbar = false;
+            }
             rebuild(&mut st);
-            if enabled {
+            if enabled && !st.fullscreen {
                 place(&mut st);
             } else {
                 hide(&mut st);
@@ -439,7 +590,15 @@ pub fn schedule_refresh() {
     }
 }
 
-/// Re-runs placement (display or work-area changes).
+/// Repaint only (e.g. icons finished loading).
+pub fn invalidate() {
+    let h = hwnd();
+    if !h.is_null() {
+        unsafe { InvalidateRect(h, std::ptr::null(), 0) };
+    }
+}
+
+/// Re-runs placement (display, theme or work-area changes).
 pub fn reposition() {
     let _ = STATE.with(|s| {
         s.try_borrow_mut().map(|mut st| {
@@ -480,14 +639,6 @@ pub fn set_fullscreen(fullscreen: bool) {
     }
 }
 
-fn free_icons(state: &mut State) {
-    for (_, (h, owned)) in state.icons.drain() {
-        if owned {
-            unsafe { DestroyIcon(h as HICON) };
-        }
-    }
-}
-
 pub fn destroy() {
     let h = hwnd();
     if h.is_null() {
@@ -497,7 +648,6 @@ pub fn destroy() {
         if let Ok(mut st) = s.try_borrow_mut() {
             hide(&mut st);
             st.items.clear();
-            free_icons(&mut st);
         }
     });
     unsafe {
@@ -523,10 +673,11 @@ fn animate_step() {
         };
         let m = metrics();
         let targets = target_scales(&st, &m);
+        let animated = config::current().animations.enabled;
         let mut moving = false;
         for (cur, tgt) in st.scales.iter_mut().zip(targets.iter()) {
             let diff = tgt - *cur;
-            if diff.abs() > 0.005 {
+            if animated && diff.abs() > 0.005 {
                 *cur += diff * 0.3;
                 moving = true;
             } else {
@@ -537,14 +688,20 @@ fn animate_step() {
         if !pulsing {
             st.pulse = None;
         }
-        let scales = st.scales.clone();
-        let (_, shelf) = layout(&st, &scales, &m);
-        update_region(&mut st, shelf);
+        refresh_shape(&mut st);
         moving || pulsing
     });
-    unsafe { InvalidateRect(hwnd(), std::ptr::null(), 0) };
+    invalidate();
     if !busy {
         unsafe { KillTimer(hwnd(), TIMER_ANIM) };
+    }
+}
+
+fn main_coord(x: i32, y: i32) -> i32 {
+    if side() == Side::Bottom {
+        x
+    } else {
+        y
     }
 }
 
@@ -552,10 +709,16 @@ fn hit_test(x: i32, y: i32) -> Option<usize> {
     STATE.with(|s| {
         let st = s.try_borrow().ok()?;
         let m = metrics();
-        let (rects, _) = layout(&st, &st.scales, &m);
-        rects.iter().position(|r| {
-            x >= r.left - m.gap / 2 && x < r.right + m.gap / 2 && y >= r.top - m.pad && y < st.win_h
-        })
+        let (rects, shelf) = layout(&st, &st.scales, &m);
+        let (sx, sy, sw, sh) = to_window(&st, shelf);
+        let (fx, fy) = (x as f32, y as f32);
+        if fx < sx || fx >= sx + sw || fy < sy || fy >= sy + sh {
+            return None;
+        }
+        let mc = main_coord(x, y) as f32;
+        rects
+            .iter()
+            .position(|r| mc >= r.u - m.gap / 2.0 && mc < r.u + r.len_u + m.gap / 2.0)
     })
 }
 
@@ -590,7 +753,7 @@ fn activate(index: usize, new_instance: bool) {
             // Cycle through the app's windows if it is already focused.
             let fg = crate::wm::foreground().map(|w| w.hwnd);
             let target = if windows.len() > 1 && fg == Some(windows[0]) {
-                *windows.last().unwrap()
+                windows[windows.len() - 1]
             } else {
                 windows[0]
             };
@@ -647,7 +810,12 @@ fn context_menu(h: HWND, index: usize, x: i32, y: i32) {
     ];
     let mut pt = POINT { x, y };
     unsafe { ClientToScreen(h, &mut pt) };
-    match menu::popup(&entries, pt.x, pt.y, true) {
+    let (px, py, up) = match side() {
+        Side::Bottom => (pt.x - dpi(20), pt.y - dpi(30), true),
+        Side::Left => (pt.x + dpi(40), pt.y - dpi(20), false),
+        Side::Right => (pt.x - dpi(240), pt.y - dpi(20), false),
+    };
+    match popover::popup(&entries, px, py, up) {
         Some(1) => activate(index, false),
         Some(2) => activate(index, true),
         Some(3) => close_all(index),
@@ -656,99 +824,102 @@ fn context_menu(h: HWND, index: usize, x: i32, y: i32) {
 }
 
 fn paint(h: HWND) {
-    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
-    let hdc = unsafe { BeginPaint(h, &mut ps) };
-    let mut client = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    unsafe { GetClientRect(h, &mut client) };
-    let buf = BackBuffer::new(hdc, client.right, client.bottom);
-    let dc = buf.dc;
-    let pal = palette();
+    let theme = super::theme();
     let m = metrics();
-    STATE.with(|s| {
-        let Ok(st) = s.try_borrow() else { return };
-        fill(dc, &client, pal.dock_bg);
-        let (rects, shelf) = layout(&st, &st.scales, &m);
-        round_rect(
-            dc,
-            &RECT {
-                right: shelf.right - 1,
-                bottom: shelf.bottom - 1,
-                ..shelf
-            },
-            dpi(18),
-            pal.dock_bg,
-            Some(pal.dock_border),
-        );
-        let blink_on = st
-            .pulse
-            .as_ref()
-            .is_some_and(|(_, t)| (t.elapsed().as_millis() / 300) % 2 == 0);
-        for (i, (item, r)) in st.items.iter().zip(rects.iter()).enumerate() {
-            unsafe {
-                DrawIconEx(
-                    dc,
-                    r.left,
-                    r.top,
-                    item.icon,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    0,
-                    std::ptr::null_mut(),
-                    DI_NORMAL,
+    let font = label_font();
+    let icon_px = (m.base * m.mag).ceil() as i32;
+    super::paint_with(h, |c| {
+        STATE.with(|s| {
+            let Ok(st) = s.try_borrow() else { return };
+            let (rects, shelf) = layout(&st, &st.scales, &m);
+            let (sx, sy, sw, sh) = to_window(&st, shelf);
+            c.glass_panel(sx, sy, sw, sh, m.radius, &theme.dock_glass());
+            let blink_on = st
+                .pulse
+                .as_ref()
+                .is_some_and(|(_, t)| (t.elapsed().as_millis() / 300) % 2 == 0);
+            for (i, (item, r)) in st.items.iter().zip(rects.iter()).enumerate() {
+                let (x, y, w, hh) = to_window(&st, *r);
+                // Soft contact shadow under each icon.
+                c.shadow_rrect(
+                    x + w * 0.12,
+                    y + hh * 0.18,
+                    w * 0.76,
+                    hh * 0.8,
+                    w * 0.22,
+                    w * 0.12,
+                    theme.shadow.fade(0.5),
                 );
-            }
-            let launching = st.pulse.as_ref().is_some_and(|(t, _)| *t == item.launch);
-            if item.running || launching {
-                let color = if launching && !item.running {
-                    if blink_on {
-                        pal.accent
+                match super::icons::get(&item.icon, icon_px) {
+                    Some(bmp) => c.blit_scaled(&bmp, x, y, w, hh, 1.0),
+                    None => c.fill_rrect(
+                        x + w * 0.08,
+                        y + hh * 0.08,
+                        w * 0.84,
+                        hh * 0.84,
+                        w * 0.22,
+                        theme.hover,
+                    ),
+                }
+                let launching = st.pulse.as_ref().is_some_and(|(t, _)| *t == item.launch);
+                if item.running || launching {
+                    let color = if launching && !item.running {
+                        if blink_on {
+                            theme.accent
+                        } else {
+                            Rgba::TRANSPARENT
+                        }
                     } else {
-                        pal.dock_bg
-                    }
-                } else {
-                    pal.bar_fg
-                };
-                let cx = (r.left + r.right) / 2;
-                let cy = r.bottom + m.dot / 2 + dpi(1);
-                let rad = dpi(2).max(2);
-                unsafe {
-                    let brush = CreateSolidBrush(color);
-                    let ob = SelectObject(dc, brush as HGDIOBJ);
-                    let op = SelectObject(dc, GetStockObject(NULL_PEN));
-                    Ellipse(dc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
-                    SelectObject(dc, ob);
-                    SelectObject(dc, op);
-                    DeleteObject(brush as HGDIOBJ);
+                        theme.text.fade(0.85)
+                    };
+                    let d = dpi(4) as f32;
+                    let dot = Local {
+                        u: r.u + r.len_u / 2.0 - d / 2.0,
+                        v: m.dot / 2.0 - d / 4.0,
+                        len_u: d,
+                        len_v: d,
+                    };
+                    let (dx, dy, dw, _) = to_window(&st, dot);
+                    c.fill_circle(dx + dw / 2.0, dy + dw / 2.0, dw / 2.0, color);
+                }
+                if Some(i + 1) == st.separator {
+                    let line = Local {
+                        u: r.u + r.len_u + m.gap / 2.0 + m.sep / 2.0,
+                        v: m.pad + m.dot / 2.0,
+                        len_u: 1.0,
+                        len_v: shelf.len_v - 2.0 * m.pad - m.dot / 2.0,
+                    };
+                    let (lx, ly, lw, lh) = to_window(&st, line);
+                    c.fill_rrect(lx, ly, lw, lh, 0.0, theme.separator);
                 }
             }
-            if Some(i + 1) == st.separator {
-                let x = r.right + m.gap / 2 + m.sep / 2;
-                let line = RECT {
-                    left: x,
-                    top: shelf.top + m.pad + dpi(4),
-                    right: x + 1,
-                    bottom: shelf.bottom - m.pad,
-                };
-                fill(dc, &line, pal.dock_border);
+            if let Some((i, l)) = label_rect(&st, &m, &font) {
+                let (lx, ly, lw, lh) = to_window(&st, l);
+                let r = lw.min(lh) / 2.0;
+                c.glass_panel(lx, ly, lw, lh, r, &theme.panel);
+                c.text(
+                    &st.items[i].name,
+                    lx as i32,
+                    ly as i32,
+                    lw as i32,
+                    lh as i32,
+                    &font,
+                    theme.text,
+                    Align::Center,
+                );
             }
-        }
+        });
     });
-    buf.present(hdc);
-    unsafe { EndPaint(h, &ps) };
 }
 
 fn on_mouse_move(h: HWND, lparam: LPARAM) {
-    let (x, _) = point_from_lparam(lparam);
+    let (x, y) = point_from_lparam(lparam);
+    let inside = hit_test(x, y).is_some();
     let need_track = STATE.with(|s| {
         let Ok(mut st) = s.try_borrow_mut() else {
             return false;
         };
-        st.hover_x = Some(x);
+        st.hover = inside.then_some(main_coord(x, y));
         !std::mem::replace(&mut st.tracking, true)
     });
     if need_track {
@@ -766,7 +937,7 @@ fn on_mouse_move(h: HWND, lparam: LPARAM) {
 fn on_mouse_leave() {
     let _ = STATE.with(|s| {
         s.try_borrow_mut().map(|mut st| {
-            st.hover_x = None;
+            st.hover = None;
             st.tracking = false;
         })
     });
