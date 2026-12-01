@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/aquashell", "crates/aquashellctl", "crates/aquashell-ipc"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Real3rr0r303YT"]
+repository = "https://github.com/Real3rr0r303YT/aquashell-compositor"
+homepage = "https://real3rr0r303yt.github.io/aquashell-compositor/"
+rust-version = "1.81"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+# Keep unwinding so the panic hook can always restore the native taskbar.
+panic = "unwind"
