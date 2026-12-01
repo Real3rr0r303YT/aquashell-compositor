@@ -14,85 +14,71 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Spotlight-style quick launcher: type, arrow keys, Enter.
+//! Spotlight-style quick launcher on liquid glass: type, arrow keys, Enter.
 //!
-//! Sources: Start menu shortcuts (all users + current user), dock items and
-//! built-in AquaShell commands. Typed URLs and paths can be opened directly.
+//! Sources: the installed-apps catalog (`crate::apps`), AquaShell commands,
+//! and typed URLs / paths which are opened directly.
 
 use std::cell::RefCell;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint, InvalidateRect,
-    SetBkColor, SetTextColor, SetWindowRgn, HBRUSH, HDC, HGDIOBJ, PAINTSTRUCT,
-};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowTextLengthW, GetWindowTextW,
-    IsWindowVisible, MoveWindow, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-    ShowWindow, HWND_TOPMOST, MSG, SWP_SHOWWINDOW, SW_HIDE, WM_ACTIVATE, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_PAINT, WM_SETFONT, WS_CHILD,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, IsWindowVisible, KillTimer, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_SHOWWINDOW, SW_HIDE, WM_ACTIVATE, WM_CHAR,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
-use super::{
-    dpi, fill, palette, point_from_lparam, round_rect, text, Align, BackBuffer, Font, HwndSlot,
-};
+use super::canvas::Align;
+use super::input::{Event, TextInput};
+use super::{dpi, glass, point_from_lparam, Font, HwndSlot};
+use crate::apps::{self, App};
 use crate::config;
 use crate::os;
 
 const CLASS: &str = "AquaShell.Launcher";
-const ES_AUTOHSCROLL: u32 = 0x0080;
-const EN_CHANGE: u32 = 0x0300;
-const EM_SETSEL: u32 = 0x00B1;
-const WA_INACTIVE: u32 = 0;
-const VK_RETURN: usize = 0x0D;
-const VK_ESCAPE: usize = 0x1B;
-const VK_UP: usize = 0x26;
-const VK_DOWN: usize = 0x28;
-const INDEX_TTL: Duration = Duration::from_secs(120);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    App,
-    Dock,
-    Command(Cmd),
-    Open,
-}
+const TIMER_ANIM: usize = 1;
+const TIMER_CARET: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cmd {
+    Finder,
     Reload,
     OpenConfig,
     ToggleDock,
+    ToggleStartMenu,
     Support,
     About,
     Quit,
 }
 
 #[derive(Debug, Clone)]
+enum Kind {
+    App(App),
+    Command(Cmd),
+    Open(String),
+}
+
+#[derive(Debug, Clone)]
 struct Candidate {
     name: String,
-    target: String,
     kind: Kind,
 }
 
 #[derive(Default)]
 struct State {
-    index: Vec<Candidate>,
-    indexed_at: Option<Instant>,
+    input: TextInput,
     results: Vec<Candidate>,
     selected: usize,
-    font: Option<Font>,
-    small: Option<Font>,
-    field_brush: isize,
+    opened: Option<Instant>,
+    caret_on: bool,
 }
 
 thread_local! {
     static HWND_: HwndSlot = const { HwndSlot::new() };
-    static EDIT: HwndSlot = const { HwndSlot::new() };
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
@@ -100,126 +86,29 @@ fn hwnd() -> HWND {
     HWND_.with(|h| h.get())
 }
 
-fn edit() -> HWND {
-    EDIT.with(|h| h.get())
-}
-
-// ---------------------------------------------------------------------------
-// Index & matching
-// ---------------------------------------------------------------------------
-
-fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<Candidate>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if depth < 4 {
-                scan_dir(&path, depth + 1, out);
-            }
-            continue;
-        }
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "lnk" | "url" | "exe" | "appref-ms") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let lower = stem.to_lowercase();
-        // Skip uninstallers and documentation clutter.
-        if lower.contains("uninstall")
-            || lower.contains("readme")
-            || lower.contains("help") && ext == "url"
-        {
-            continue;
-        }
-        out.push(Candidate {
-            name: stem.to_string(),
-            target: path.to_string_lossy().into_owned(),
-            kind: Kind::App,
-        });
-    }
-}
-
-fn build_index() -> Vec<Candidate> {
-    let started = Instant::now();
-    let mut out = Vec::new();
-    let roots = [
-        std::env::var("ProgramData")
-            .ok()
-            .map(|p| format!(r"{p}\Microsoft\Windows\Start Menu\Programs")),
-        std::env::var("APPDATA")
-            .ok()
-            .map(|p| format!(r"{p}\Microsoft\Windows\Start Menu\Programs")),
-    ];
-    // Dock items go first so they win the de-duplication below.
+fn commands() -> Vec<Candidate> {
     let cfg = config::current();
-    for item in &cfg.dock.items {
-        out.push(Candidate {
-            name: item.name.clone(),
-            target: item.path.clone(),
-            kind: Kind::Dock,
-        });
-    }
-    for root in roots.into_iter().flatten() {
-        scan_dir(Path::new(&root), 0, &mut out);
-    }
-    let mut commands = vec![
+    let mut list = vec![
+        ("AquaShell: Applications", Cmd::Finder),
         ("AquaShell: Reload Configuration", Cmd::Reload),
         ("AquaShell: Open Configuration", Cmd::OpenConfig),
         ("AquaShell: Toggle Dock", Cmd::ToggleDock),
+        (
+            "AquaShell: Toggle Start Menu Replacement",
+            Cmd::ToggleStartMenu,
+        ),
         ("AquaShell: About", Cmd::About),
         ("AquaShell: Quit", Cmd::Quit),
     ];
     if cfg.general.show_support_link {
-        commands.push(("AquaShell: Support on Buy Me a Coffee", Cmd::Support));
+        list.push(("AquaShell: Support on Buy Me a Coffee", Cmd::Support));
     }
-    for (name, cmd) in commands {
-        out.push(Candidate {
-            name: name.into(),
-            target: String::new(),
-            kind: Kind::Command(cmd),
-        });
-    }
-    // De-duplicate by name (all-users and per-user menus often overlap).
-    out.sort_by_key(|a| a.name.to_lowercase());
-    out.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
-    log::debug!(
-        "launcher index: {} entries in {:?}",
-        out.len(),
-        started.elapsed()
-    );
-    out
-}
-
-/// Fuzzy score; `None` = no match. Higher is better.
-fn score(name: &str, query: &str) -> Option<i32> {
-    let n = name.to_lowercase();
-    let q = query.to_lowercase();
-    if q.is_empty() {
-        return Some(0);
-    }
-    if n.starts_with(&q) {
-        return Some(1000 - n.len() as i32);
-    }
-    if n.split(|c: char| !c.is_alphanumeric())
-        .any(|w| w.starts_with(&q))
-    {
-        return Some(800 - n.len() as i32);
-    }
-    if n.contains(&q) {
-        return Some(600 - n.len() as i32);
-    }
-    // Subsequence ("vsc" -> "Visual Studio Code").
-    let mut chars = n.chars();
-    let all = q.chars().all(|qc| chars.any(|nc| nc == qc));
-    all.then(|| 300 - n.len() as i32)
+    list.into_iter()
+        .map(|(n, c)| Candidate {
+            name: n.into(),
+            kind: Kind::Command(c),
+        })
+        .collect()
 }
 
 fn looks_openable(q: &str) -> bool {
@@ -233,41 +122,44 @@ fn looks_openable(q: &str) -> bool {
         || q.starts_with("\\\\")
 }
 
-fn filter(state: &mut State, query: &str) {
+fn filter(state: &mut State) {
     let max = config::current().launcher.max_results;
-    let mut scored: Vec<(i32, &Candidate)> = if query.trim().is_empty() {
-        // Empty query: show the dock items as suggestions.
-        state
-            .index
-            .iter()
-            .filter(|c| c.kind == Kind::Dock)
-            .map(|c| (0, c))
-            .collect()
-    } else {
-        state
-            .index
-            .iter()
-            .filter_map(|c| score(&c.name, query.trim()).map(|s| (s, c)))
-            .collect()
-    };
-    scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    let query = state.input.text().trim().to_string();
     let mut results: Vec<Candidate> = Vec::new();
-    if looks_openable(query) {
+    if looks_openable(&query) {
         results.push(Candidate {
-            name: format!("Open {}", query.trim()),
-            target: query.trim().into(),
-            kind: Kind::Open,
+            name: format!("Open {query}"),
+            kind: Kind::Open(query.clone()),
         });
     }
-    results.extend(scored.into_iter().take(max).map(|(_, c)| c.clone()));
+    if !query.is_empty() {
+        let catalog = apps::snapshot();
+        let mut scored: Vec<(i32, Candidate)> = catalog
+            .iter()
+            .filter_map(|a| {
+                apps::score(&a.name, &query).map(|s| {
+                    (
+                        s,
+                        Candidate {
+                            name: a.name.clone(),
+                            kind: Kind::App(a.clone()),
+                        },
+                    )
+                })
+            })
+            .chain(
+                commands()
+                    .into_iter()
+                    .filter_map(|c| apps::score(&c.name, &query).map(|s| (s - 50, c))),
+            )
+            .collect();
+        scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+        results.extend(scored.into_iter().map(|(_, c)| c));
+    }
     results.truncate(max);
     state.results = results;
     state.selected = 0;
 }
-
-// ---------------------------------------------------------------------------
-// Window
-// ---------------------------------------------------------------------------
 
 struct Geometry {
     pad: i32,
@@ -278,15 +170,20 @@ struct Geometry {
 fn geometry() -> Geometry {
     Geometry {
         pad: dpi(12),
-        field_h: dpi(44),
-        row_h: dpi(36),
+        field_h: dpi(48),
+        row_h: dpi(40),
     }
+}
+
+fn radius() -> i32 {
+    let cfg = config::current();
+    dpi(cfg.radius(cfg.launcher.radius)).max(dpi(10))
 }
 
 pub fn create() {
     let class = super::register_class(CLASS, Some(wndproc));
-    unsafe {
-        let h = CreateWindowExW(
+    let h = unsafe {
+        CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             class.as_ptr(),
             os::wide("AquaShell Launcher").as_ptr(),
@@ -299,44 +196,13 @@ pub fn create() {
             std::ptr::null_mut(),
             super::hinstance(),
             std::ptr::null(),
-        );
-        if h.is_null() {
-            log::error!("could not create the launcher window");
-            return;
-        }
-        HWND_.with(|s| s.set(h));
-        let e = CreateWindowExW(
-            0,
-            os::wide("EDIT").as_ptr(),
-            std::ptr::null(),
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-            0,
-            0,
-            10,
-            10,
-            h,
-            std::ptr::null_mut(),
-            super::hinstance(),
-            std::ptr::null(),
-        );
-        EDIT.with(|s| s.set(e));
+        )
+    };
+    if h.is_null() {
+        log::error!("could not create the launcher window");
+        return;
     }
-}
-
-fn apply_theme() {
-    let pal = palette();
-    crate::dwm::set_dark_mode(hwnd(), pal.dark);
-    let font = Font::new(dpi(20), 400);
-    unsafe { SendMessageW(edit(), WM_SETFONT, font.0 as WPARAM, 1) };
-    STATE.with(|s| {
-        let mut st = s.borrow_mut();
-        if st.field_brush != 0 {
-            unsafe { DeleteObject(st.field_brush as HGDIOBJ) };
-        }
-        st.field_brush = unsafe { CreateSolidBrush(pal.field_bg) } as isize;
-        st.font = Some(font);
-        st.small = Some(Font::new(dpi(15), 400));
-    });
+    HWND_.with(|s| s.set(h));
 }
 
 /// Resizes the window to fit the current number of results.
@@ -349,21 +215,15 @@ fn layout() {
     let screen = os::work_area();
     let x = screen.left + (os::rect_w(&screen) - w) / 2;
     let y = screen.top + os::rect_h(&screen) / 5;
-    unsafe {
-        SetWindowPos(hwnd(), HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
-        let inner = dpi(14);
-        let font_h = dpi(26);
-        MoveWindow(
-            edit(),
-            g.pad + inner,
-            g.pad + (g.field_h - font_h) / 2,
-            w - 2 * (g.pad + inner),
-            font_h,
-            1,
-        );
-        let r = dpi(16);
-        SetWindowRgn(hwnd(), CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r), 1);
-        InvalidateRect(hwnd(), std::ptr::null(), 0);
+    unsafe { SetWindowPos(hwnd(), HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW) };
+    glass::set_shape(hwnd(), 0, 0, w, h, radius());
+    invalidate();
+}
+
+fn invalidate() {
+    let h = hwnd();
+    if !h.is_null() {
+        unsafe { InvalidateRect(h, std::ptr::null(), 0) };
     }
 }
 
@@ -376,27 +236,31 @@ pub fn show() {
     if hwnd().is_null() {
         return;
     }
-    apply_theme();
+    super::finder::hide();
+    apps::refresh_if_stale();
+    super::apply_backdrop(hwnd());
     STATE.with(|s| {
         let mut st = s.borrow_mut();
-        if st.indexed_at.map_or(true, |t| t.elapsed() > INDEX_TTL) {
-            st.index = build_index();
-            st.indexed_at = Some(Instant::now());
-        }
-        filter(&mut st, "");
+        st.input.clear();
+        st.opened = Some(Instant::now());
+        st.caret_on = true;
+        filter(&mut st);
     });
-    unsafe { SetWindowTextW(edit(), os::wide("").as_ptr()) };
     layout();
     unsafe {
         SetForegroundWindow(hwnd());
-        SetFocus(edit());
-        SendMessageW(edit(), EM_SETSEL, 0, -1);
+        SetFocus(hwnd());
+        SetTimer(hwnd(), TIMER_ANIM, 15, None);
+        SetTimer(hwnd(), TIMER_CARET, 530, None);
     }
 }
 
 pub fn hide() {
     if is_visible() {
-        unsafe { ShowWindow(hwnd(), SW_HIDE) };
+        unsafe {
+            KillTimer(hwnd(), TIMER_CARET);
+            ShowWindow(hwnd(), SW_HIDE);
+        }
     }
 }
 
@@ -408,34 +272,46 @@ pub fn toggle() {
     }
 }
 
-/// Forces a re-scan next time the launcher opens (after config reloads).
-pub fn invalidate_index() {
-    let _ = STATE.with(|s| s.try_borrow_mut().map(|mut st| st.indexed_at = None));
+/// Re-filters after the catalog changed.
+pub fn on_catalog_changed() {
+    if is_visible() {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            let sel = st.selected;
+            filter(&mut st);
+            st.selected = sel.min(st.results.len().saturating_sub(1));
+        });
+        layout();
+    }
 }
 
-fn query_text() -> String {
-    unsafe {
-        let len = GetWindowTextLengthW(edit());
-        let mut buf = vec![0u16; len.max(0) as usize + 1];
-        let n = GetWindowTextW(edit(), buf.as_mut_ptr(), buf.len() as i32);
-        os::from_wide(&buf[..n.max(0) as usize])
+pub fn refresh_theme() {
+    if is_visible() {
+        super::apply_backdrop(hwnd());
+        invalidate();
     }
 }
 
 fn run(c: Candidate) {
     hide();
     match c.kind {
-        Kind::App | Kind::Dock | Kind::Open => {
-            log::info!("launcher: opening {}", c.target);
-            if !os::shell_open(&c.target, None) {
-                super::topbar::show_status(format!("Could not open {}", c.name));
+        Kind::App(app) => {
+            if !app.open() {
+                super::topbar::show_status(format!("Could not open {}", app.name));
+            }
+        }
+        Kind::Open(target) => {
+            if !os::shell_open(&target, None) {
+                super::topbar::show_status(format!("Could not open {target}"));
             }
         }
         Kind::Command(cmd) => match cmd {
+            Cmd::Finder => super::finder::show(),
             Cmd::Reload => crate::app::reload_config(true),
             Cmd::OpenConfig => crate::app::open_config(),
             Cmd::ToggleDock => super::dock::toggle(),
-            Cmd::About => crate::app::show_about(),
+            Cmd::ToggleStartMenu => crate::startmenu::set_active(!crate::startmenu::is_active()),
+            Cmd::About => super::about::show(),
             Cmd::Support => {
                 os::shell_open(aquashell_ipc::SUPPORT_URL, None);
             }
@@ -454,116 +330,162 @@ fn run_selected() {
     }
 }
 
-/// Called from the message loop before dispatch so the EDIT control's
-/// navigation keys reach us. Returns `true` if the message was consumed.
-pub fn pre_translate(msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN || msg.hwnd.is_null() || msg.hwnd != edit() {
-        return false;
-    }
-    match msg.wParam {
-        VK_ESCAPE => hide(),
-        VK_RETURN => run_selected(),
-        VK_UP | VK_DOWN => {
+fn on_input(ev: Event) {
+    match ev {
+        Event::Changed => {
+            STATE.with(|s| filter(&mut s.borrow_mut()));
+            layout();
+        }
+        Event::Submit => run_selected(),
+        Event::Cancel => hide(),
+        Event::Up | Event::Down => {
             STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 let n = st.results.len();
                 if n > 0 {
-                    st.selected = if msg.wParam == VK_DOWN {
+                    st.selected = if ev == Event::Down {
                         (st.selected + 1) % n
                     } else {
                         (st.selected + n - 1) % n
                     };
                 }
             });
-            unsafe { InvalidateRect(hwnd(), std::ptr::null(), 0) };
+            invalidate();
         }
-        _ => return false,
+        _ => {}
     }
-    true
 }
 
-fn kind_label(kind: Kind) -> &'static str {
+fn kind_label(kind: &Kind) -> &'static str {
     match kind {
-        Kind::App => "Application",
-        Kind::Dock => "Dock",
+        Kind::App(_) => "Application",
         Kind::Command(_) => "Command",
-        Kind::Open => "Open",
+        Kind::Open(_) => "Open",
     }
 }
 
 fn paint(h: HWND) {
-    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
-    let hdc = unsafe { BeginPaint(h, &mut ps) };
-    let mut client = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    unsafe { GetClientRect(h, &mut client) };
-    let buf = BackBuffer::new(hdc, client.right, client.bottom);
-    let dc = buf.dc;
-    let pal = palette();
+    let theme = super::theme();
     let g = geometry();
-    fill(dc, &client, pal.panel_bg);
-    let field = RECT {
-        left: g.pad,
-        top: g.pad,
-        right: client.right - g.pad,
-        bottom: g.pad + g.field_h,
-    };
-    round_rect(dc, &field, dpi(10), pal.field_bg, None);
-    STATE.with(|s| {
-        let st = s.borrow();
-        let (Some(font), Some(small)) = (st.font.as_ref(), st.small.as_ref()) else {
-            return;
-        };
-        let mut y = field.bottom + dpi(8);
-        for (i, c) in st.results.iter().enumerate() {
-            let row = RECT {
-                left: g.pad,
-                top: y,
-                right: client.right - g.pad,
-                bottom: y + g.row_h,
-            };
-            let selected = i == st.selected;
-            if selected {
-                round_rect(dc, &row, dpi(8), pal.accent, None);
+    let r = radius() as f32;
+    let cfg = config::current();
+    let font = Font::new(dpi(20), 400);
+    let row_font = Font::new(dpi(15), 500);
+    let small = Font::new(dpi(13), 400);
+    super::paint_with(h, |c| {
+        STATE.with(|s| {
+            let st = s.borrow();
+            if cfg.animations.enabled {
+                let dur = (cfg.animations.overlay_ms as f32 / 1000.0).max(0.001);
+                c.opacity = super::ease(st.opened.map_or(1.0, |t| t.elapsed().as_secs_f32() / dur))
+                    .clamp(0.0, 1.0);
             }
-            let fg = if selected {
-                pal.selection_fg
-            } else {
-                pal.bar_fg
-            };
-            let muted = if selected {
-                pal.selection_fg
-            } else {
-                pal.muted
-            };
-            let label_rc = RECT {
-                left: row.right - dpi(130),
-                right: row.right - dpi(12),
-                ..row
-            };
-            text(
-                dc,
-                kind_label(c.kind),
-                &label_rc,
-                small,
-                muted,
-                Align::Right,
+            let (w, hh) = (c.w as f32, c.h as f32);
+            c.glass_panel(0.0, 0.0, w, hh, r, &theme.panel);
+            st.input.draw(
+                c,
+                g.pad,
+                g.pad,
+                c.w - 2 * g.pad,
+                g.field_h,
+                &font,
+                &theme,
+                "Search apps and commands\u{2026}",
+                st.caret_on,
             );
-            let name_rc = RECT {
-                left: row.left + dpi(12),
-                right: label_rc.left - dpi(8),
-                ..row
-            };
-            text(dc, &c.name, &name_rc, font, fg, Align::Left);
-            y += g.row_h;
-        }
+            if !st.results.is_empty() {
+                c.fill_rrect(
+                    g.pad as f32 + 6.0,
+                    (g.pad + g.field_h + dpi(3)) as f32,
+                    w - 2.0 * g.pad as f32 - 12.0,
+                    1.0,
+                    0.0,
+                    theme.separator,
+                );
+            }
+            let mut y = g.pad + g.field_h + dpi(8);
+            let icon_px = dpi(26);
+            for (i, cand) in st.results.iter().enumerate() {
+                let selected = i == st.selected;
+                if selected {
+                    c.fill_rrect(
+                        g.pad as f32,
+                        y as f32,
+                        w - 2.0 * g.pad as f32,
+                        g.row_h as f32,
+                        dpi(10) as f32,
+                        theme.accent,
+                    );
+                }
+                let fg = if selected {
+                    theme.on_accent
+                } else {
+                    theme.text
+                };
+                let muted = if selected {
+                    theme.on_accent.fade(0.8)
+                } else {
+                    theme.text_muted
+                };
+                let ix = g.pad + dpi(10);
+                let iy = y + (g.row_h - icon_px) / 2;
+                match &cand.kind {
+                    Kind::App(app) => match super::icons::get(&app.icon_source(), icon_px) {
+                        Some(b) => c.blit_scaled(
+                            &b,
+                            ix as f32,
+                            iy as f32,
+                            icon_px as f32,
+                            icon_px as f32,
+                            1.0,
+                        ),
+                        None => c.fill_rrect(
+                            ix as f32,
+                            iy as f32,
+                            icon_px as f32,
+                            icon_px as f32,
+                            dpi(6) as f32,
+                            theme.hover,
+                        ),
+                    },
+                    _ => super::topbar::draw_logo(
+                        c,
+                        ix as f32 + icon_px as f32 / 2.0,
+                        iy as f32 + icon_px as f32 / 2.0,
+                        icon_px as f32 * 0.36,
+                        theme.accent,
+                    ),
+                }
+                let label_w = dpi(110);
+                c.text(
+                    kind_label(&cand.kind),
+                    c.w - g.pad - label_w - dpi(12),
+                    y,
+                    label_w,
+                    g.row_h,
+                    &small,
+                    muted,
+                    Align::Right,
+                );
+                let tx = ix + icon_px + dpi(12);
+                c.text(
+                    &cand.name,
+                    tx,
+                    y,
+                    c.w - tx - label_w - g.pad - dpi(20),
+                    g.row_h,
+                    &row_font,
+                    fg,
+                    Align::Left,
+                );
+                y += g.row_h;
+            }
+        });
     });
-    buf.present(hdc);
-    unsafe { EndPaint(h, &ps) };
+}
+
+fn ctrl_down() -> bool {
+    unsafe { GetKeyState(0x11) < 0 }
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -574,24 +496,61 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_ERASEBKGND => Some(1),
         WM_ACTIVATE => {
-            if super::loword(wparam) == WA_INACTIVE {
+            if super::loword(wparam) == 0 {
                 hide();
             }
             None
         }
-        WM_COMMAND if super::hiword(wparam) == EN_CHANGE => {
-            let q = query_text();
-            STATE.with(|s| filter(&mut s.borrow_mut(), &q));
-            layout();
+        WM_KEYDOWN => {
+            let ev = STATE.with(|s| s.borrow_mut().input.on_key(wparam, ctrl_down()));
+            on_input(ev);
             Some(0)
         }
-        WM_CTLCOLOREDIT => {
-            let pal = palette();
-            let dc = wparam as HDC;
-            SetTextColor(dc, pal.bar_fg);
-            SetBkColor(dc, pal.field_bg);
-            let brush = STATE.with(|s| s.borrow().field_brush);
-            Some(brush as HBRUSH as LRESULT)
+        WM_CHAR => {
+            let ev = STATE.with(|s| s.borrow_mut().input.on_char(wparam as u32));
+            on_input(ev);
+            Some(0)
+        }
+        WM_TIMER => {
+            match wparam {
+                TIMER_ANIM => {
+                    let dur = config::current().animations.overlay_ms as f32 / 1000.0;
+                    if STATE.with(|s| {
+                        s.borrow()
+                            .opened
+                            .map_or(true, |t| t.elapsed().as_secs_f32() > dur)
+                    }) {
+                        KillTimer(h, TIMER_ANIM);
+                    }
+                }
+                TIMER_CARET => STATE.with(|s| {
+                    let mut st = s.borrow_mut();
+                    st.caret_on = !st.caret_on;
+                }),
+                _ => {}
+            }
+            invalidate();
+            Some(0)
+        }
+        WM_MOUSEMOVE => {
+            let (_, y) = point_from_lparam(lparam);
+            let g = geometry();
+            let first = g.pad + g.field_h + dpi(8);
+            if y >= first {
+                let idx = ((y - first) / g.row_h) as usize;
+                let changed = STATE.with(|s| {
+                    let mut st = s.borrow_mut();
+                    let ok = idx < st.results.len() && st.selected != idx;
+                    if ok {
+                        st.selected = idx;
+                    }
+                    ok
+                });
+                if changed {
+                    invalidate();
+                }
+            }
+            Some(0)
         }
         WM_LBUTTONUP => {
             let (_, y) = point_from_lparam(lparam);
@@ -599,15 +558,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let first = g.pad + g.field_h + dpi(8);
             if y >= first {
                 let idx = ((y - first) / g.row_h) as usize;
-                let valid = STATE.with(|s| {
-                    let mut st = s.borrow_mut();
-                    let ok = idx < st.results.len();
-                    if ok {
-                        st.selected = idx;
-                    }
-                    ok
-                });
-                if valid {
+                if STATE.with(|s| idx < s.borrow().results.len()) {
+                    STATE.with(|s| s.borrow_mut().selected = idx);
                     run_selected();
                 }
             }
@@ -621,15 +573,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn scoring_prefers_prefix() {
-        let a = score("Visual Studio Code", "vis").unwrap();
-        let b = score("Microsoft Visual Studio", "vis").unwrap();
-        let c = score("Visual Studio Code", "vsc").unwrap();
-        assert!(a > b && b > c);
-        assert!(score("Notepad", "xyz").is_none());
-    }
 
     #[test]
     fn openable() {

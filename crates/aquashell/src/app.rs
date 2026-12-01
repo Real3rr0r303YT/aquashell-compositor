@@ -18,26 +18,28 @@
 //! dispatch (hotkeys, IPC, menus), live config reload and safe shutdown.
 
 use std::cell::Cell;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use aquashell_ipc::{err_reply, ok_reply, Command, REPO_URL, SUPPORT_URL};
+use aquashell_ipc::{err_reply, ok_reply, Command};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MSG, SPI_SETWORKAREA, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
-    WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG,
+    SPI_SETWORKAREA, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
+use crate::apps::WM_APP_CATALOG;
 use crate::config::{self, Config, Reload};
 use crate::hotkeys::{self, HotkeyAction};
 use crate::ipc::{self, WM_APP_IPC};
 use crate::os::{self, wide};
-use crate::ui::{self, dock, launcher, topbar, HwndSlot};
-use crate::wm::{self, actions};
+use crate::startmenu::{self, WM_APP_START};
+use crate::ui::icons::WM_APP_ICONS;
+use crate::ui::{self, about, dock, finder, launcher, topbar, HwndSlot};
+use crate::wm::{self, actions, rules};
 
 const CLASS: &str = "AquaShell.Core";
 const TIMER_CONFIG: usize = 10;
@@ -56,6 +58,8 @@ pub fn core_hwnd() -> HWND {
 
 /// Creates everything, runs the message loop, cleans up. Returns the exit code.
 pub fn run(config_path: PathBuf) -> i32 {
+    // Shell APIs (AppsFolder, icons, ShellExecute) expect an STA thread.
+    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _) };
     let cfg = config::init(config_path);
     crate::logger::set_level(cfg.log_level());
     log::info!(
@@ -92,13 +96,17 @@ pub fn run(config_path: PathBuf) -> i32 {
         .with(|t| t.set(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }));
 
     ui::refresh_theme();
+    log::info!("glass: {}", ui::glass::backend(ui::theme().blur));
+    crate::apps::refresh();
     wm::scan();
     wm::install_hooks();
     apply_taskbar(&cfg);
     topbar::create();
     dock::create();
     launcher::create();
+    finder::create();
     register_hotkeys(&cfg);
+    startmenu::apply_config(&cfg);
     ipc::start();
     unsafe {
         SetTimer(core, TIMER_CONFIG, 1000, None);
@@ -115,9 +123,6 @@ pub fn run(config_path: PathBuf) -> i32 {
         if r == 0 || r == -1 {
             break;
         }
-        if launcher::pre_translate(&msg) {
-            continue;
-        }
         unsafe {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -133,11 +138,14 @@ pub fn shutdown() {
         return;
     }
     log::info!("shutting down");
+    startmenu::shutdown();
     let core = core_hwnd();
     hotkeys::unregister_all(core);
     wm::uninstall_hooks();
     wm::reset_styles();
     launcher::hide();
+    finder::hide();
+    about::hide();
     dock::destroy();
     topbar::destroy();
     crate::taskbar::restore();
@@ -159,7 +167,7 @@ fn apply_taskbar(cfg: &Config) {
 }
 
 fn register_hotkeys(cfg: &Config) {
-    let warnings = hotkeys::register_all(core_hwnd(), &cfg.keybindings);
+    let warnings = hotkeys::register_all(core_hwnd(), cfg);
     if let Some(first) = warnings.first() {
         topbar::show_status(first.clone());
     }
@@ -168,12 +176,15 @@ fn register_hotkeys(cfg: &Config) {
 fn apply_runtime(cfg: &Config) {
     crate::logger::set_level(cfg.log_level());
     ui::refresh_theme();
+    ui::icons::clear_cache();
     apply_taskbar(cfg);
     register_hotkeys(cfg);
+    startmenu::apply_config(cfg);
     wm::rescan();
     topbar::apply_config();
     dock::apply_config();
-    launcher::invalidate_index();
+    finder::refresh_theme();
+    launcher::refresh_theme();
     unsafe { SetTimer(core_hwnd(), TIMER_LAYOUT, 800, None) };
 }
 
@@ -207,32 +218,25 @@ pub fn request_exit() {
     unsafe { PostMessageW(core_hwnd(), WM_CLOSE, 0, 0) };
 }
 
-pub fn show_about() {
-    let cfg = config::current();
-    let mut body = format!(
-        "AquaShell Compositor {}\n\
-         A calm, macOS-inspired desktop shell layer for Windows 10 and Windows 11.\n\n\
-         Running on {}\n\n\
-         Copyright (C) 2026 Real3rr0r303YT\n\
-         Licensed under the GNU General Public License v3.0 or later.\n\
-         This program comes with ABSOLUTELY NO WARRANTY.\n\n\
-         Source: {REPO_URL}",
-        env!("CARGO_PKG_VERSION"),
-        os::os_label()
-    );
-    if cfg.general.show_support_link {
-        let _ = write!(body, "\nSupport development: {SUPPORT_URL}");
-    }
-    let text = wide(&body);
-    let title = wide("About AquaShell");
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
-        );
-    }
+/// Splits `program args...` (the program may be quoted).
+pub fn split_command(cmdline: &str) -> (String, Option<String>) {
+    let s = cmdline.trim();
+    let (prog, rest) = if let Some(stripped) = s.strip_prefix('"') {
+        match stripped.find('"') {
+            Some(end) => (&stripped[..end], &stripped[end + 1..]),
+            None => (stripped, ""),
+        }
+    } else {
+        match s.find(char::is_whitespace) {
+            Some(i) => (&s[..i], &s[i..]),
+            None => (s, ""),
+        }
+    };
+    let rest = rest.trim();
+    (
+        prog.to_string(),
+        (!rest.is_empty()).then(|| rest.to_string()),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +252,7 @@ pub fn run_hotkey(action: HotkeyAction) {
     log::debug!("hotkey: {action:?}");
     match action {
         HotkeyAction::Launcher => launcher::toggle(),
+        HotkeyAction::Finder => finder::toggle(),
         HotkeyAction::Window(a) => {
             if let Err(e) = window_action(a) {
                 topbar::show_status(format!("{}: {e}", a.label()));
@@ -255,8 +260,26 @@ pub fn run_hotkey(action: HotkeyAction) {
         }
         HotkeyAction::ToggleDock => dock::toggle(),
         HotkeyAction::ToggleTopbar => topbar::toggle(),
+        HotkeyAction::ToggleStartMenu => startmenu::set_active(!startmenu::is_active()),
         HotkeyAction::ReloadConfig => reload_config(true),
         HotkeyAction::SafeExit => request_exit(),
+        HotkeyAction::Command(c) => {
+            let reply = handle_command(c);
+            if let Some(err) = reply.strip_prefix("error: ") {
+                topbar::show_status(format!("{c}: {}", err.trim()));
+            }
+        }
+        HotkeyAction::Exec(cmdline) => {
+            let (prog, args) = split_command(&cmdline);
+            if !os::shell_open(&prog, args.as_deref()) {
+                topbar::show_status(format!("Could not start {prog}"));
+            }
+        }
+        HotkeyAction::Open(target) => {
+            if !os::shell_open(&target, None) {
+                topbar::show_status(format!("Could not open {target}"));
+            }
+        }
     }
 }
 
@@ -273,7 +296,15 @@ fn describe(w: &wm::WinInfo) -> String {
     )
 }
 
-/// Executes an IPC command on the UI thread and builds the reply.
+fn start_menu_state() -> &'static str {
+    if startmenu::is_active() {
+        "intercepted (the Windows key opens the Applications Finder)"
+    } else {
+        "native"
+    }
+}
+
+/// Executes a command (IPC or `[[bind]]`) on the UI thread and builds the reply.
 fn handle_command(cmd: Command) -> String {
     use actions::WmAction as A;
     let window = |a: A| match window_action(a) {
@@ -283,9 +314,10 @@ fn handle_command(cmd: Command) -> String {
     match cmd {
         Command::Ping => ok_reply("pong"),
         Command::Version => ok_reply(&format!(
-            "aquashell {} ({})",
+            "aquashell {} ({}, {})",
             env!("CARGO_PKG_VERSION"),
-            os::os_label()
+            os::os_label(),
+            ui::glass::backend(ui::theme().blur)
         )),
         Command::List => {
             let lines: Vec<String> = wm::windows().iter().map(describe).collect();
@@ -314,6 +346,14 @@ fn handle_command(cmd: Command) -> String {
         Command::Close => window(A::Close),
         Command::Launcher => {
             launcher::toggle();
+            ok_reply("")
+        }
+        Command::Finder => {
+            finder::toggle();
+            ok_reply("")
+        }
+        Command::About => {
+            about::show();
             ok_reply("")
         }
         Command::ToggleDock => {
@@ -346,6 +386,15 @@ fn handle_command(cmd: Command) -> String {
         Command::RestoreTaskbar => {
             crate::taskbar::restore();
             ok_reply("taskbar restored")
+        }
+        Command::StartMenu => ok_reply(&format!("start menu: {}", start_menu_state())),
+        Command::StartMenuNative => {
+            startmenu::set_active(false);
+            ok_reply("native Windows Start menu restored")
+        }
+        Command::StartMenuIntercept => {
+            startmenu::set_active(true);
+            ok_reply("the Windows key now opens the Applications Finder")
         }
         Command::Quit => {
             request_exit();
@@ -397,6 +446,7 @@ unsafe extern "system" fn core_wndproc(
         WM_TIMER => {
             match wparam {
                 actions::TIMER_ANIM => actions::tick(),
+                rules::TIMER_RULES => rules::tick(),
                 TIMER_CONFIG => reload_config(false),
                 TIMER_SHELL_RESTART => on_shell_restart(),
                 TIMER_LAYOUT => {
@@ -419,6 +469,22 @@ unsafe extern "system" fn core_wndproc(
             }
             Some(0)
         }
+        WM_APP_START => {
+            finder::toggle();
+            Some(0)
+        }
+        WM_APP_ICONS => {
+            dock::invalidate();
+            finder::on_icons_ready();
+            launcher::refresh_theme();
+            Some(0)
+        }
+        WM_APP_CATALOG => {
+            finder::on_catalog_changed();
+            launcher::on_catalog_changed();
+            dock::schedule_refresh();
+            Some(0)
+        }
         WM_DISPLAYCHANGE => {
             SetTimer(h, TIMER_LAYOUT, 500, None);
             Some(0)
@@ -430,8 +496,8 @@ unsafe extern "system" fn core_wndproc(
             }
             if setting_name(lparam) == "ImmersiveColorSet" {
                 ui::refresh_theme();
-                topbar::invalidate();
-                dock::reposition();
+                ui::icons::clear_cache();
+                ui::invalidate_all();
             }
             Some(0)
         }
@@ -459,4 +525,25 @@ unsafe extern "system" fn core_wndproc(
         _ => None,
     })
     .unwrap_or_else(|| DefWindowProcW(h, msg, wparam, lparam))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_lines_split() {
+        assert_eq!(split_command("wt.exe"), ("wt.exe".into(), None));
+        assert_eq!(
+            split_command("wt.exe -d C:\\"),
+            ("wt.exe".into(), Some("-d C:\\".into()))
+        );
+        assert_eq!(
+            split_command("\"C:\\Program Files\\App\\app.exe\" --flag"),
+            (
+                "C:\\Program Files\\App\\app.exe".into(),
+                Some("--flag".into())
+            )
+        );
+    }
 }

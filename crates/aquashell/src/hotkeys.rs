@@ -14,15 +14,17 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Global hotkeys via `RegisterHotKey` (no low-level keyboard hook needed,
-//! so AquaShell never sits in the system-wide input path).
+//! Global hotkeys via `RegisterHotKey`: the fixed `[keybindings]` table plus
+//! free-form `[[bind]]` entries (any command, program or URL).
 
 use std::cell::RefCell;
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 
-use crate::config::Keybindings;
+use aquashell_ipc::Command;
+
+use crate::config::Config;
 use crate::wm::actions::WmAction;
 
 const MOD_ALT: u32 = 0x0001;
@@ -31,14 +33,22 @@ const MOD_SHIFT: u32 = 0x0004;
 const MOD_WIN: u32 = 0x0008;
 const MOD_NOREPEAT: u32 = 0x4000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotkeyAction {
     Launcher,
+    Finder,
     Window(WmAction),
     ToggleDock,
     ToggleTopbar,
+    ToggleStartMenu,
     ReloadConfig,
     SafeExit,
+    /// Any `aquashellctl` command (from `[[bind]]`).
+    Command(Command),
+    /// Start a program (from `[[bind]]`).
+    Exec(String),
+    /// Open a file, folder or URL (from `[[bind]]`).
+    Open(String),
 }
 
 thread_local! {
@@ -102,69 +112,79 @@ fn vk_from_name(name: &str) -> Option<u32> {
     })
 }
 
-fn bindings(kb: &Keybindings) -> Vec<(&str, &str, HotkeyAction)> {
-    vec![
-        ("launcher", kb.launcher.as_str(), HotkeyAction::Launcher),
-        (
-            "center",
-            kb.center.as_str(),
-            HotkeyAction::Window(WmAction::Center),
-        ),
+fn bindings(cfg: &Config) -> Vec<(String, String, HotkeyAction)> {
+    let kb = &cfg.keybindings;
+    let fixed: [(&str, &str, HotkeyAction); 13] = [
+        ("launcher", &kb.launcher, HotkeyAction::Launcher),
+        ("finder", &kb.finder, HotkeyAction::Finder),
+        ("center", &kb.center, HotkeyAction::Window(WmAction::Center)),
         (
             "snap_left",
-            kb.snap_left.as_str(),
+            &kb.snap_left,
             HotkeyAction::Window(WmAction::SnapLeft),
         ),
         (
             "snap_right",
-            kb.snap_right.as_str(),
+            &kb.snap_right,
             HotkeyAction::Window(WmAction::SnapRight),
         ),
-        (
-            "fill",
-            kb.fill.as_str(),
-            HotkeyAction::Window(WmAction::Fill),
-        ),
+        ("fill", &kb.fill, HotkeyAction::Window(WmAction::Fill)),
         (
             "restore",
-            kb.restore.as_str(),
+            &kb.restore,
             HotkeyAction::Window(WmAction::Restore),
         ),
         (
             "minimize",
-            kb.minimize.as_str(),
+            &kb.minimize,
             HotkeyAction::Window(WmAction::Minimize),
         ),
-        (
-            "toggle_dock",
-            kb.toggle_dock.as_str(),
-            HotkeyAction::ToggleDock,
-        ),
+        ("toggle_dock", &kb.toggle_dock, HotkeyAction::ToggleDock),
         (
             "toggle_topbar",
-            kb.toggle_topbar.as_str(),
+            &kb.toggle_topbar,
             HotkeyAction::ToggleTopbar,
         ),
         (
+            "toggle_start_menu",
+            &kb.toggle_start_menu,
+            HotkeyAction::ToggleStartMenu,
+        ),
+        (
             "reload_config",
-            kb.reload_config.as_str(),
+            &kb.reload_config,
             HotkeyAction::ReloadConfig,
         ),
-        ("safe_exit", kb.safe_exit.as_str(), HotkeyAction::SafeExit),
-    ]
+        ("safe_exit", &kb.safe_exit, HotkeyAction::SafeExit),
+    ];
+    let mut out: Vec<(String, String, HotkeyAction)> = fixed
+        .into_iter()
+        .map(|(n, s, a)| (n.to_string(), s.to_string(), a))
+        .collect();
+    for (i, b) in cfg.bind.iter().enumerate() {
+        let action = match b.action.as_str() {
+            "exec" => HotkeyAction::Exec(b.arg.clone().unwrap_or_default()),
+            "open" => HotkeyAction::Open(b.arg.clone().unwrap_or_default()),
+            other => match other.parse::<Command>() {
+                Ok(c) => HotkeyAction::Command(c),
+                Err(_) => continue, // rejected by config validation already
+            },
+        };
+        out.push((format!("bind[{i}]"), b.keys.clone(), action));
+    }
+    out
 }
-
 /// (Re-)registers all configured hotkeys on `hwnd`. Returns human-readable
 /// warnings for bindings that could not be registered.
-pub fn register_all(hwnd: HWND, kb: &Keybindings) -> Vec<String> {
+pub fn register_all(hwnd: HWND, cfg: &Config) -> Vec<String> {
     unregister_all(hwnd);
     let mut warnings = Vec::new();
     let mut registered = Vec::new();
-    for (id, (name, spec, action)) in bindings(kb).into_iter().enumerate() {
+    for (id, (name, spec, action)) in bindings(cfg).into_iter().enumerate() {
         if spec.trim().is_empty() {
             continue;
         }
-        let Some((mods, vk)) = parse(spec) else {
+        let Some((mods, vk)) = parse(&spec) else {
             warnings.push(format!("invalid hotkey for {name}: '{spec}'"));
             continue;
         };
@@ -193,7 +213,12 @@ pub fn unregister_all(hwnd: HWND) {
 }
 
 pub fn action_for(id: i32) -> Option<HotkeyAction> {
-    REGISTERED.with(|r| r.borrow().iter().find(|(i, _)| *i == id).map(|(_, a)| *a))
+    REGISTERED.with(|r| {
+        r.borrow()
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, a)| a.clone())
+    })
 }
 
 #[cfg(test)]

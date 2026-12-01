@@ -53,11 +53,21 @@ pub enum Command {
     Minimize,
     Close,
     Launcher,
+    /// Toggle the Applications Finder (app grid).
+    Finder,
+    /// Show the About card.
+    About,
     ToggleDock,
     ToggleTopbar,
     Reload,
     /// Show the native taskbar immediately (emergency helper).
     RestoreTaskbar,
+    /// Report whether the Start menu is intercepted.
+    StartMenu,
+    /// Use the native Windows Start menu again (stop intercepting).
+    StartMenuNative,
+    /// Open the Applications Finder instead of the Start menu.
+    StartMenuIntercept,
     Quit,
 }
 
@@ -85,12 +95,26 @@ impl Command {
         (Command::Minimize, "Minimize the focused window"),
         (Command::Close, "Politely ask the focused window to close"),
         (Command::Launcher, "Toggle the quick launcher"),
+        (Command::Finder, "Toggle the Applications Finder"),
+        (Command::About, "Show the About AquaShell card"),
         (Command::ToggleDock, "Show or hide the dock"),
         (Command::ToggleTopbar, "Show or hide the top bar"),
         (Command::Reload, "Reload aquashell.toml"),
         (
             Command::RestoreTaskbar,
             "Show the native Windows taskbar again",
+        ),
+        (
+            Command::StartMenu,
+            "Show whether the Start menu is intercepted",
+        ),
+        (
+            Command::StartMenuNative,
+            "Use the native Windows Start menu again",
+        ),
+        (
+            Command::StartMenuIntercept,
+            "Open the Finder instead of the Start menu",
         ),
         (
             Command::Quit,
@@ -112,10 +136,15 @@ impl Command {
             Command::Minimize => "minimize",
             Command::Close => "close",
             Command::Launcher => "launcher",
+            Command::Finder => "finder",
+            Command::About => "about",
             Command::ToggleDock => "toggle-dock",
             Command::ToggleTopbar => "toggle-topbar",
             Command::Reload => "reload",
             Command::RestoreTaskbar => "restore-taskbar",
+            Command::StartMenu => "start-menu",
+            Command::StartMenuNative => "start-menu-native",
+            Command::StartMenuIntercept => "start-menu-intercept",
             Command::Quit => "quit",
         }
     }
