@@ -114,7 +114,7 @@ fn vk_from_name(name: &str) -> Option<u32> {
 
 fn bindings(cfg: &Config) -> Vec<(String, String, HotkeyAction)> {
     let kb = &cfg.keybindings;
-    let fixed: [(&str, &str, HotkeyAction); 13] = [
+    let fixed: [(&str, &str, HotkeyAction); 15] = [
         ("launcher", &kb.launcher, HotkeyAction::Launcher),
         ("finder", &kb.finder, HotkeyAction::Finder),
         ("center", &kb.center, HotkeyAction::Window(WmAction::Center)),
@@ -156,6 +156,16 @@ fn bindings(cfg: &Config) -> Vec<(String, String, HotkeyAction)> {
             HotkeyAction::ReloadConfig,
         ),
         ("safe_exit", &kb.safe_exit, HotkeyAction::SafeExit),
+        (
+            "emergency_restore",
+            &kb.emergency_restore,
+            HotkeyAction::Command(Command::EmergencyRestore),
+        ),
+        (
+            "control_center",
+            &kb.control_center,
+            HotkeyAction::Command(Command::ControlCenter),
+        ),
     ];
     let mut out: Vec<(String, String, HotkeyAction)> = fixed
         .into_iter()

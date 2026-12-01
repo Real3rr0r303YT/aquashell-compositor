@@ -32,6 +32,7 @@ mod logger;
 mod os;
 mod safety;
 mod startmenu;
+mod sys;
 mod taskbar;
 mod ui;
 mod wm;

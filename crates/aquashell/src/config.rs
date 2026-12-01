@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// The example configuration shipped with the repository, written to disk on first start.
 pub const DEFAULT_CONFIG: &str = include_str!("../../../config/aquashell.toml");
@@ -72,8 +72,15 @@ pub struct Appearance {
     pub mode: String,
     pub font: String,
     pub accent: String,
-    /// "strong" (acrylic), "light" (classic blur) or "off".
+    /// "strong" (acrylic), "light" (classic blur) or "off"; `true` / `false`
+    /// are accepted as "strong" / "off".
+    #[serde(deserialize_with = "blur_setting")]
     pub glass_blur: String,
+    /// Shortcut for `[icons] style` ("standard", "clear", "tinted", "dark").
+    pub icon_style: String,
+    /// Theme preset: "none", "tahoe", "graphite", "midnight", "aqua", "nord"
+    /// or "sunset". Fills accent and tints that are not set explicitly.
+    pub preset: String,
     /// Solid, opaque surfaces (accessibility / performance).
     pub reduced_transparency: bool,
     /// Bright "specular" light edges on glass surfaces.
@@ -117,6 +124,14 @@ pub struct TopBar {
     pub clock_format: String,
     pub show_battery: bool,
     pub show_window_title: bool,
+    /// Classic app menus (File, Edit, View, Window, Help) next to the app name.
+    pub show_app_menus: bool,
+    /// Module order on the left side (see `TOPBAR_MODULES`).
+    pub modules_left: Vec<String>,
+    /// Module order on the right side (see `TOPBAR_MODULES`).
+    pub modules_right: Vec<String>,
+    /// Seconds between Wi-Fi / Bluetooth / volume status refreshes.
+    pub status_interval_s: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -135,20 +150,35 @@ pub struct DockItem {
 #[serde(default, deny_unknown_fields)]
 pub struct Dock {
     pub enabled: bool,
-    /// "bottom", "left" or "right".
+    /// "bottom", "top", "left" or "right".
     pub position: String,
     pub icon_size: i32,
-    /// Hover magnification factor (1.0 disables the effect).
+    /// Hover magnification: `true` / `false`, or a factor (legacy). After
+    /// loading this always holds the effective factor (1.0 = off).
+    #[serde(deserialize_with = "magnification_setting")]
     pub magnification: f32,
+    /// Factor used when `magnification = true`.
+    pub magnification_scale: f32,
+    /// Slide the dock out of view until the pointer touches the screen edge.
+    pub auto_hide: bool,
+    pub auto_hide_delay_ms: u32,
     pub spacing: i32,
     pub padding: i32,
     /// Corner radius, -1 = automatic.
+    #[serde(alias = "corner_radius")]
     pub radius: i32,
     /// Distance from the screen edge.
-    #[serde(alias = "margin_bottom")]
+    #[serde(alias = "margin_bottom", alias = "floating_margin")]
     pub margin: i32,
+    #[serde(alias = "show_running_indicators")]
     pub show_running: bool,
+    /// Show recently used apps that are not pinned (after the separator).
+    pub show_recents: bool,
+    pub recents_count: usize,
+    /// Show the Recycle Bin at the end of the dock.
+    pub show_trash: bool,
     pub reserve_space: bool,
+    #[serde(alias = "pinned_apps")]
     pub items: Vec<DockItem>,
 }
 
@@ -164,6 +194,8 @@ pub struct Finder {
     pub height: f32,
     pub radius: i32,
     pub show_labels: bool,
+    /// Page-wise navigation (like Launchpad) instead of continuous scrolling.
+    pub paging: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -211,6 +243,9 @@ pub struct Keybindings {
     pub toggle_start_menu: String,
     pub reload_config: String,
     pub safe_exit: String,
+    /// Restores taskbar, work area and Start menu immediately, keeps running.
+    pub emergency_restore: String,
+    pub control_center: String,
 }
 
 /// `[[bind]]`: any key combination to any action.
@@ -268,6 +303,8 @@ impl Default for Appearance {
             font: String::new(),
             accent: "#0A84FF".into(),
             glass_blur: "strong".into(),
+            icon_style: String::new(),
+            preset: "none".into(),
             reduced_transparency: false,
             specular: true,
             corner_radius: 16,
@@ -300,9 +337,24 @@ impl Default for TopBar {
             margin: 0,
             radius: -1,
             opacity: 1.0,
-            clock_format: "%a %d %b  %H:%M".into(),
+            clock_format: "%a %b %-d  %-I:%M %p".into(),
             show_battery: true,
             show_window_title: true,
+            show_app_menus: true,
+            modules_left: vec!["menu".into(), "app".into(), "appmenu".into()],
+            modules_right: [
+                "wifi",
+                "bluetooth",
+                "volume",
+                "battery",
+                "spotlight",
+                "controlcenter",
+                "clock",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            status_interval_s: 5,
         }
     }
 }
@@ -314,11 +366,17 @@ impl Default for Dock {
             position: "bottom".into(),
             icon_size: 48,
             magnification: 1.6,
+            magnification_scale: 1.6,
+            auto_hide: false,
+            auto_hide_delay_ms: 300,
             spacing: 6,
             padding: 9,
             radius: -1,
             margin: 8,
             show_running: true,
+            show_recents: true,
+            recents_count: 3,
+            show_trash: true,
             reserve_space: false,
             items: Vec::new(),
         }
@@ -335,6 +393,7 @@ impl Default for Finder {
             height: 0.82,
             radius: -1,
             show_labels: true,
+            paging: true,
         }
     }
 }
@@ -388,8 +447,67 @@ impl Default for Keybindings {
             toggle_start_menu: "ctrl+alt+shift+s".into(),
             reload_config: "ctrl+alt+r".into(),
             safe_exit: "ctrl+alt+shift+q".into(),
+            emergency_restore: "ctrl+alt+shift+backspace".into(),
+            control_center: "ctrl+alt+o".into(),
         }
     }
+}
+
+/// Modules the top bar knows.
+pub const TOPBAR_MODULES: &[&str] = &[
+    "menu",
+    "app",
+    "appmenu",
+    "title",
+    "wifi",
+    "bluetooth",
+    "volume",
+    "battery",
+    "spotlight",
+    "controlcenter",
+    "clock",
+    "status",
+];
+
+/// Theme presets: (name, accent, light tint, dark tint).
+pub const PRESETS: &[(&str, &str, &str, &str)] = &[
+    ("tahoe", "#0A84FF", "#F6F7FA70", "#1C1D2270"),
+    ("graphite", "#8E8E93", "#EDEDED78", "#1E1E1E80"),
+    ("midnight", "#5E5CE6", "#E6E8F070", "#0B0D1A88"),
+    ("aqua", "#30B0C7", "#E8F7FA70", "#0E2A3080"),
+    ("nord", "#88C0D0", "#ECEFF478", "#2E344080"),
+    ("sunset", "#FF9F0A", "#FFF3E870", "#2A1A1480"),
+];
+
+fn blur_setting<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Bool(bool),
+        Text(String),
+    }
+    Ok(match Raw::deserialize(d)? {
+        Raw::Bool(true) => "strong".into(),
+        Raw::Bool(false) => "off".into(),
+        Raw::Text(t) => t,
+    })
+}
+
+/// `true` -> 0.0 (meaning "use magnification_scale"), `false` -> 1.0.
+fn magnification_setting<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Bool(bool),
+        Int(i64),
+        Float(f64),
+    }
+    Ok(match Raw::deserialize(d)? {
+        Raw::Bool(true) => 0.0,
+        Raw::Bool(false) => 1.0,
+        Raw::Int(i) => i as f32,
+        Raw::Float(f) => f as f32,
+    })
 }
 
 /// Actions a `[[rules]]` entry may use.
@@ -444,8 +562,27 @@ impl Config {
         one_of(
             "dock.position",
             &self.dock.position,
-            &["bottom", "left", "right"],
+            &["bottom", "top", "left", "right"],
         )?;
+        if !self.appearance.icon_style.trim().is_empty() {
+            one_of(
+                "appearance.icon_style",
+                &self.appearance.icon_style,
+                &["standard", "clear", "tinted", "dark"],
+            )?;
+        }
+        let presets: Vec<&str> = std::iter::once("none")
+            .chain(PRESETS.iter().map(|p| p.0))
+            .collect();
+        one_of("appearance.preset", &self.appearance.preset, &presets)?;
+        for m in self
+            .topbar
+            .modules_left
+            .iter()
+            .chain(&self.topbar.modules_right)
+        {
+            one_of("topbar module", m, TOPBAR_MODULES)?;
+        }
         one_of(
             "animations.easing",
             &self.animations.easing,
@@ -524,7 +661,14 @@ impl Config {
         self.topbar.radius = self.topbar.radius.clamp(-1, 40);
         self.topbar.opacity = self.topbar.opacity.clamp(0.3, 1.0);
         self.dock.icon_size = self.dock.icon_size.clamp(16, 128);
+        self.dock.magnification_scale = self.dock.magnification_scale.clamp(1.0, 2.5);
+        if self.dock.magnification == 0.0 {
+            self.dock.magnification = self.dock.magnification_scale;
+        }
         self.dock.magnification = self.dock.magnification.clamp(1.0, 2.5);
+        self.dock.auto_hide_delay_ms = self.dock.auto_hide_delay_ms.clamp(0, 5000);
+        self.dock.recents_count = self.dock.recents_count.clamp(0, 10);
+        self.topbar.status_interval_s = self.topbar.status_interval_s.clamp(1, 120);
         self.dock.spacing = self.dock.spacing.clamp(0, 40);
         self.dock.padding = self.dock.padding.clamp(2, 40);
         self.dock.radius = self.dock.radius.clamp(-1, 60);
@@ -550,8 +694,34 @@ impl Config {
             &mut self.topbar.position,
             &mut self.dock.position,
             &mut self.animations.easing,
+            &mut self.appearance.icon_style,
+            &mut self.appearance.preset,
         ] {
             *s = s.trim().to_ascii_lowercase();
+        }
+        for m in self
+            .topbar
+            .modules_left
+            .iter_mut()
+            .chain(self.topbar.modules_right.iter_mut())
+        {
+            *m = m.trim().to_ascii_lowercase();
+        }
+        if !self.appearance.icon_style.is_empty() {
+            self.icons.style = self.appearance.icon_style.clone();
+        }
+        if let Some(&(_, accent, light, dark)) =
+            PRESETS.iter().find(|p| p.0 == self.appearance.preset)
+        {
+            if self.appearance.accent.trim().is_empty() || self.appearance.accent == "#0A84FF" {
+                self.appearance.accent = accent.into();
+            }
+            if self.appearance.tint_light.trim().is_empty() {
+                self.appearance.tint_light = light.into();
+            }
+            if self.appearance.tint_dark.trim().is_empty() {
+                self.appearance.tint_dark = dark.into();
+            }
         }
     }
 
@@ -753,6 +923,26 @@ mod tests {
         assert!(Config::parse("[[bind]]\nkeys = \"ctrl+alt+1\"\naction = \"exec\"\n").is_err());
         assert!(Config::parse("[[bind]]\nkeys = \"ctrl+alt+1\"\naction = \"dance\"\n").is_err());
         assert!(Config::parse("[appearance]\naccent = \"blue\"\n").is_err());
+    }
+
+    #[test]
+    fn friendly_booleans_and_aliases() {
+        let cfg = Config::parse(
+            "[appearance]\nglass_blur = false\nicon_style = \"tinted\"\npreset = \"nord\"\n\
+             [dock]\nposition = \"top\"\nmagnification = true\nmagnification_scale = 2.0\n\
+             corner_radius = 20\nfloating_margin = 12\nshow_running_indicators = false\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.appearance.glass_blur, "off");
+        assert_eq!(cfg.icons.style, "tinted");
+        assert_eq!(cfg.appearance.accent, "#88C0D0");
+        assert_eq!(cfg.dock.magnification, 2.0);
+        assert_eq!(cfg.dock.radius, 20);
+        assert_eq!(cfg.dock.margin, 12);
+        assert!(!cfg.dock.show_running);
+        let off = Config::parse("[dock]\nmagnification = false\n").unwrap();
+        assert_eq!(off.dock.magnification, 1.0);
+        assert!(Config::parse("[topbar]\nmodules_right = [\"weather\"]\n").is_err());
     }
 
     #[test]

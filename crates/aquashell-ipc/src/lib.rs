@@ -68,6 +68,14 @@ pub enum Command {
     StartMenuNative,
     /// Open the Applications Finder instead of the Start menu.
     StartMenuIntercept,
+    /// Toggle the Control Center.
+    ControlCenter,
+    /// Print Wi-Fi status (radio, SSID, signal).
+    Wifi,
+    /// Print Bluetooth status (radio, connected devices).
+    Bluetooth,
+    /// Restore taskbar, work area and Start menu, keep AquaShell running.
+    EmergencyRestore,
     Quit,
 }
 
@@ -116,6 +124,13 @@ impl Command {
             Command::StartMenuIntercept,
             "Open the Finder instead of the Start menu",
         ),
+        (Command::ControlCenter, "Toggle the Control Center"),
+        (Command::Wifi, "Show the Wi-Fi status"),
+        (Command::Bluetooth, "Show the Bluetooth status"),
+        (
+            Command::EmergencyRestore,
+            "Restore taskbar, work area and Start menu now",
+        ),
         (
             Command::Quit,
             "Exit AquaShell safely and restore the taskbar",
@@ -145,6 +160,10 @@ impl Command {
             Command::StartMenu => "start-menu",
             Command::StartMenuNative => "start-menu-native",
             Command::StartMenuIntercept => "start-menu-intercept",
+            Command::ControlCenter => "control-center",
+            Command::Wifi => "wifi",
+            Command::Bluetooth => "bluetooth",
+            Command::EmergencyRestore => "emergency-restore",
             Command::Quit => "quit",
         }
     }
