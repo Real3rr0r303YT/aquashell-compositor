@@ -20,6 +20,7 @@
 pub mod about;
 pub mod appbar;
 pub mod canvas;
+pub mod controlcenter;
 pub mod dock;
 pub mod finder;
 pub mod glass;

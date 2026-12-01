@@ -36,8 +36,11 @@ log_level = "info"
 [appearance]
 # "auto" follows Windows, or "light", "dark", "clear" (very transparent glass).
 mode = "auto"
-# Background blur: "strong" (acrylic), "light" (soft blur) or "off".
-glass_blur = "strong"
+# Theme preset: "none", "tahoe", "graphite", "midnight", "aqua", "nord" or
+# "sunset". A preset fills in accent and tints you have not set yourself.
+preset = "none"
+# Background blur: true / "strong" (acrylic), "light" (soft blur) or false / "off".
+glass_blur = true
 # Solid, opaque surfaces for accessibility or slower GPUs.
 reduced_transparency = false
 # Bright specular light edges on glass surfaces.
@@ -54,6 +57,8 @@ tint_dark = ""
 tint_clear = ""
 # Optional text color override ("#RRGGBB").
 text_color = ""
+# Icon look (shortcut for [icons] style): "standard", "clear", "tinted", "dark".
+icon_style = "standard"
 
 # ─── Icons ──────────────────────────────────────────────────────────────────
 [icons]
@@ -75,48 +80,69 @@ radius = -1
 # Strength of the glass tint, 0.3 .. 1.0.
 opacity = 1.0
 # strftime-style: %a %A %b %B %d %e %m %y %Y %H %I %M %S %p
-clock_format = "%a %d %b  %H:%M"
+# A "-" removes leading zeros (%-d, %-I). 24-hour example: "%a %-d %b  %H:%M"
+clock_format = "%a %b %-d  %-I:%M %p"
 show_battery = true
 show_window_title = true
+# Classic app menus (File, Edit, View, Window, Help) next to the app name.
+show_app_menus = true
+# Module order. Left: menu, app, appmenu, title, status.
+# Right: wifi, bluetooth, volume, battery, spotlight, controlcenter, clock, status.
+# Remove a module from the list to hide it.
+modules_left = ["menu", "app", "appmenu"]
+modules_right = ["wifi", "bluetooth", "volume", "battery", "spotlight", "controlcenter", "clock"]
+# Seconds between Wi-Fi / Bluetooth / volume refreshes (done in the background).
+status_interval_s = 5
 
 # ─── Dock ───────────────────────────────────────────────────────────────────
 [dock]
 enabled = true
-# "bottom", "left" or "right".
+# "bottom", "top", "left" or "right".
 position = "bottom"
 icon_size = 48
-# Hover magnification (1.0 disables it).
-magnification = 1.6
+# Hover magnification and its zoom factor (1.0 .. 2.5).
+magnification = true
+magnification_scale = 1.6
+# Hide the dock until the pointer touches the screen edge.
+auto_hide = false
+auto_hide_delay_ms = 300
 # Space between icons and inner padding of the shelf.
 spacing = 6
 padding = 9
-radius = -1
+# Corner radius of the shelf (-1 = automatic).
+corner_radius = -1
 # Distance from the screen edge.
-margin = 8
-# Also show running applications that are not pinned below.
-show_running = true
+floating_margin = 8
+# Dots under running apps; running apps that are not pinned are shown too.
+show_running_indicators = true
+# Recently used apps after the separator.
+show_recents = true
+recents_count = 3
+# Recycle Bin at the end of the dock (right-click to empty it).
+show_trash = true
 # Reserve screen space so maximized windows do not cover the dock.
 reserve_space = false
 
 # Pinned applications. "path" may be a full path, an executable on PATH,
 # a shortcut (.lnk), or a URI such as "ms-settings:". Optional: args, icon.
-[[dock.items]]
+# ("Keep in Dock" / "Remove from Dock" in the dock menu edit this list.)
+[[dock.pinned_apps]]
 name = "File Explorer"
 path = "explorer.exe"
 
-[[dock.items]]
+[[dock.pinned_apps]]
 name = "Terminal"
 path = "wt.exe"
 
-[[dock.items]]
+[[dock.pinned_apps]]
 name = "Edge"
 path = "msedge.exe"
 
-[[dock.items]]
+[[dock.pinned_apps]]
 name = "Notepad"
 path = "notepad.exe"
 
-[[dock.items]]
+[[dock.pinned_apps]]
 name = "Settings"
 path = "ms-settings:"
 
@@ -131,6 +157,8 @@ width = 0.82
 height = 0.82
 radius = -1
 show_labels = true
+# Page-wise navigation like Launchpad (false = continuous scrolling).
+paging = true
 
 # ─── Quick launcher (Spotlight-style) ───────────────────────────────────────
 [launcher]
@@ -180,6 +208,9 @@ toggle_topbar = "ctrl+alt+t"
 toggle_start_menu = "ctrl+alt+shift+s"
 reload_config = "ctrl+alt+r"
 safe_exit = "ctrl+alt+shift+q"
+# Emergency: bring back taskbar, work area and Start menu right now.
+emergency_restore = "ctrl+alt+shift+backspace"
+control_center = "ctrl+alt+o"
 
 # Free-form bindings, like `bindsym` in i3/sway:
 #   action = any aquashellctl command (see `aquashellctl --help`),

@@ -396,6 +396,18 @@ fn handle_command(cmd: Command) -> String {
             startmenu::set_active(true);
             ok_reply("the Windows key now opens the Applications Finder")
         }
+        Command::ControlCenter => {
+            crate::ui::controlcenter::toggle();
+            ok_reply("")
+        }
+        Command::Wifi => ok_reply(&crate::sys::wifi::describe()),
+        Command::Bluetooth => ok_reply(&crate::sys::bluetooth::describe()),
+        Command::EmergencyRestore => {
+            startmenu::set_active(false);
+            crate::taskbar::restore();
+            topbar::show_status("Taskbar and Start menu restored");
+            ok_reply("taskbar, work area and native Start menu restored")
+        }
         Command::Quit => {
             request_exit();
             ok_reply("bye")
