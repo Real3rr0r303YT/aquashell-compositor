@@ -1,0 +1,120 @@
+﻿# AquaShell Compositor - example configuration
+#
+# Location: %APPDATA%\AquaShell\aquashell.toml
+# AquaShell creates this file on first start and reloads it automatically
+# whenever you save it (live reload). Invalid files are rejected and the last
+# working configuration stays active; check the log for the exact error.
+#
+# Colors use "#RRGGBB". Sizes are in logical pixels (scaled by display DPI).
+
+[general]
+# Hide the native Windows taskbar while AquaShell runs.
+# It is ALWAYS restored on exit, on crash and even when the process is killed
+# (a tiny watchdog process takes care of that).
+hide_taskbar = false
+# Show "Support on Buy Me a Coffee" in the AquaShell menu.
+show_support_link = true
+# Log level: "error", "warn", "info", "debug" or "trace".
+log_level = "info"
+
+[theme]
+# "auto" follows the Windows app theme, or force "dark" / "light".
+mode = "auto"
+# Font family. Empty = "Segoe UI Variable Text" on Windows 11, "Segoe UI" on Windows 10.
+font = ""
+# Accent color used for highlights and the active window border.
+accent = "#0A84FF"
+# Optional overrides (leave empty to use the theme defaults).
+bar_background = ""
+bar_foreground = ""
+dock_background = ""
+
+[topbar]
+enabled = true
+height = 28
+# 0.0 (invisible) .. 1.0 (opaque)
+opacity = 0.94
+# strftime-style format, see https://docs.rs/chrono/latest/chrono/format/strftime/
+clock_format = "%a %d %b  %H:%M"
+show_battery = true
+show_window_title = true
+
+[dock]
+enabled = true
+icon_size = 48
+# Hover magnification factor (1.0 disables the effect).
+magnification = 1.6
+# Also show running applications that are not pinned below.
+show_running = true
+# Reserve screen space so maximized windows do not cover the dock.
+reserve_space = false
+# Distance from the bottom edge of the screen.
+margin_bottom = 8
+
+# Pinned applications. "path" may be a full path, an executable on PATH,
+# a shortcut (.lnk) or a URI such as "ms-settings:".
+[[dock.items]]
+name = "File Explorer"
+path = "explorer.exe"
+
+[[dock.items]]
+name = "Terminal"
+path = "wt.exe"
+
+[[dock.items]]
+name = "Edge"
+path = "msedge.exe"
+
+[[dock.items]]
+name = "Notepad"
+path = "notepad.exe"
+
+[[dock.items]]
+name = "Settings"
+path = "ms-settings:"
+
+[windows]
+# Rounded corners for managed windows (Windows 11 only):
+# "default", "round", "small" or "none".
+corner_preference = "round"
+# Colored border on the focused window (Windows 11 only). Empty = disabled.
+active_border_color = ""
+# Gap in pixels around snapped / filled windows.
+gap = 8
+# Size of "restore", relative to the work area.
+restore_width = 0.6
+restore_height = 0.7
+
+[animations]
+enabled = true
+# Duration of window move/resize animations.
+duration_ms = 180
+
+[launcher]
+width = 640
+max_results = 8
+
+# Global hotkeys. Modifiers: ctrl, alt, shift, win. Keys: a-z, 0-9, f1-f24,
+# left, right, up, down, space, enter, backspace, tab, escape, home, end,
+# pageup, pagedown, insert, delete. Set a binding to "" to disable it.
+# Note: alt+space replaces the window system menu shortcut (like PowerToys Run).
+[keybindings]
+launcher = "alt+space"
+center = "ctrl+alt+c"
+snap_left = "ctrl+alt+left"
+snap_right = "ctrl+alt+right"
+fill = "ctrl+alt+enter"
+restore = "ctrl+alt+backspace"
+minimize = "ctrl+alt+m"
+toggle_dock = "ctrl+alt+d"
+toggle_topbar = "ctrl+alt+t"
+reload_config = "ctrl+alt+r"
+safe_exit = "ctrl+alt+shift+q"
+
+# Extra windows AquaShell must never touch (system-critical windows such as the
+# Start menu, Task Manager, UAC prompts and the desktop are always ignored).
+[ignore]
+classes = []
+processes = []
+# Case-insensitive substrings of window titles.
+titles = []
