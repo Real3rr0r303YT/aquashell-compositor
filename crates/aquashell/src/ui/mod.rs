@@ -265,17 +265,48 @@ pub fn apply_backdrop(hwnd: HWND) {
     crate::dwm::set_dark_mode(hwnd, t.dark);
 }
 
-/// Scales a logical pixel value by the system DPI.
+/// Current DPI of the primary monitor, where the top bar, the Control
+/// Center and their menus live. `GetDpiForSystem` would keep returning the
+/// scale from sign-in, so a scale change in Settings left those surfaces at
+/// the old size (unlike the dock and the Finder, which follow their
+/// monitor). Cached briefly: it is queried many times per paint.
+fn primary_dpi() -> u32 {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    thread_local! {
+        static CACHE: Cell<Option<(u32, Instant)>> = const { Cell::new(None) };
+    }
+    if let Some((d, at)) = CACHE.with(|c| c.get()) {
+        if at.elapsed() < Duration::from_millis(500) {
+            return d;
+        }
+    }
+    let (mut x, mut y) = (0u32, 0u32);
+    let hr = unsafe {
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y)
+    };
+    let d = if hr >= 0 && x >= 48 {
+        x
+    } else {
+        match unsafe { GetDpiForSystem() } {
+            0 => 96,
+            s => s,
+        }
+    };
+    CACHE.with(|c| c.set(Some((d, Instant::now()))));
+    d
+}
+
+/// Scales a logical pixel value by the primary monitor's DPI.
 pub fn dpi(v: i32) -> i32 {
-    let d = unsafe { GetDpiForSystem() };
-    let d = if d == 0 { 96 } else { d };
-    (v as i64 * d as i64 / 96) as i32
+    (v as i64 * primary_dpi() as i64 / 96) as i32
 }
 
 pub fn dpif(v: f32) -> f32 {
-    let d = unsafe { GetDpiForSystem() };
-    let d = if d == 0 { 96 } else { d };
-    v * d as f32 / 96.0
+    v * primary_dpi() as f32 / 96.0
 }
 
 /// A GDI font that is deleted when dropped.
