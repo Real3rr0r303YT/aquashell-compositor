@@ -21,6 +21,8 @@
 //! closes the pipe. The first reply line is either `ok` or `error: <reason>`;
 //! any following lines are the payload.
 
+pub mod shell;
+
 use std::fmt;
 use std::str::FromStr;
 
@@ -32,6 +34,16 @@ pub const MAX_REQUEST_LEN: usize = 1024;
 
 /// Project donation link, shared by the shell UI and the CLI.
 pub const SUPPORT_URL: &str = "https://buymeacoffee.com/3rr0r303YT";
+
+/// Creator credit shown in the setup wizard, About card, installer and CLI.
+pub const CREATOR_CREDIT: &str = "Made by 3rr0r303YT on TikTok";
+
+/// The creator's TikTok profile.
+pub const TIKTOK_URL: &str = "https://www.tiktok.com/@3rr0r303YT";
+
+/// Latest release (installer and zip).
+pub const RELEASES_URL: &str =
+    "https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest";
 
 /// Project repository link.
 pub const REPO_URL: &str = "https://github.com/Real3rr0r303YT/aquashell-compositor";
@@ -78,6 +90,10 @@ pub enum Command {
     EmergencyRestore,
     /// Wallpaper: `set <image>`, `engine <project>`, `clear`, `status`.
     Wallpaper,
+    /// Open the first-run setup wizard.
+    Setup,
+    /// Shell mode: `status`, `replace`, `restore-explorer`.
+    Shell,
     Quit,
 }
 
@@ -137,6 +153,11 @@ impl Command {
             Command::Wallpaper,
             "wallpaper set <image> | engine <project.json or id> | clear | status",
         ),
+        (Command::Setup, "Open the setup wizard (language and mode)"),
+        (
+            Command::Shell,
+            "shell status | replace | restore-explorer (per-user, HKCU only)",
+        ),
         (
             Command::Quit,
             "Exit AquaShell safely and restore the taskbar",
@@ -171,6 +192,8 @@ impl Command {
             Command::Bluetooth => "bluetooth",
             Command::EmergencyRestore => "emergency-restore",
             Command::Wallpaper => "wallpaper",
+            Command::Setup => "setup",
+            Command::Shell => "shell",
             Command::Quit => "quit",
         }
     }

@@ -1,0 +1,96 @@
+# Builds the Windows installer and zip and publishes them as a GitHub Release.
+# Runs for version tags (v0.4.0, ...) and manually (Actions > Release > Run
+# workflow), which releases the version in Cargo.toml as tag v<version>.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "Tag $env:GITHUB_REF_NAME does not match the Cargo.toml version $v"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=v$v" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build release
+        run: cargo build --release --workspace
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $stage = "dist\AquaShell"
+          New-Item -ItemType Directory -Force "$stage\config" | Out-Null
+          Copy-Item target\release\aquashell.exe, target\release\aquashellctl.exe, LICENSE, README.md $stage
+          Copy-Item config\aquashell.toml "$stage\config"
+          Compress-Archive -Path "$stage\*" -DestinationPath dist\aquashell-windows-x64.zip -Force
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after installing Inno Setup" }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & $env:ISCC "/DAppVersion=${{ steps.version.outputs.version }}" installer\aquashell.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Checksums and notes
+        shell: pwsh
+        run: |
+          $files = "aquashell-setup.exe", "aquashell-windows-x64.zip"
+          $files | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash "dist\$_" -Algorithm SHA256).Hash.ToLower(), $_
+          } | Set-Content dist\SHA256SUMS.txt -Encoding ascii
+          (Get-Content installer\release-notes.md -Raw).Replace('{version}', '${{ steps.version.outputs.version }}') |
+            Set-Content dist\notes.md -Encoding utf8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $assets = "dist\aquashell-setup.exe", "dist\aquashell-windows-x64.zip", "dist\SHA256SUMS.txt"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "AquaShell ${{ steps.version.outputs.version }}" --notes-file dist\notes.md --target $env:GITHUB_SHA --latest
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release failed" }

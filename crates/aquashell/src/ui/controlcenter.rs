@@ -242,6 +242,11 @@ fn progress() -> f32 {
 /// document, preserving everything else (comments, order, line endings).
 /// Adds the key (or the first section) when missing.
 pub fn set_toml_key(text: &str, sections: &[&str], key: &str, value: &str) -> String {
+    set_toml_value(text, sections, key, &format!("\"{value}\""))
+}
+
+/// Like `set_toml_key`, but writes `raw` as it is (booleans, numbers).
+pub fn set_toml_value(text: &str, sections: &[&str], key: &str, raw: &str) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let lines: Vec<&str> = text.lines().collect();
     let new_line = |indent: &str, comment: &str| {
@@ -250,7 +255,7 @@ pub fn set_toml_key(text: &str, sections: &[&str], key: &str, value: &str) -> St
         } else {
             format!(" {comment}")
         };
-        format!("{indent}{key} = \"{value}\"{comment}")
+        format!("{indent}{key} = {raw}{comment}")
     };
     let section_of = |line: &str| -> Option<String> {
         let t = line.trim();
@@ -491,7 +496,7 @@ fn paint(h: HWND) {
             let tx = (cx + r) as i32 + dpi(9);
             let tw = (pad + col_w) as i32 - tx - dpi(8);
             c.text(
-                label,
+                &crate::i18n::tr(label),
                 tx,
                 cy as i32 - dpi(16),
                 tw,
@@ -501,7 +506,7 @@ fn paint(h: HWND) {
                 Align::Left,
             );
             c.text(
-                &sub,
+                &crate::i18n::tr(&sub),
                 tx,
                 cy as i32 + dpi(1),
                 tw,
@@ -530,7 +535,7 @@ fn paint(h: HWND) {
             &theme,
         );
         c.text(
-            "Glass Blur",
+            &crate::i18n::tr("Glass Blur"),
             gx as i32,
             (top as i32) + dpi(72),
             col_w as i32,
@@ -540,7 +545,7 @@ fn paint(h: HWND) {
             Align::Center,
         );
         c.text(
-            if blur_on { "On" } else { "Off" },
+            &crate::i18n::tr(if blur_on { "On" } else { "Off" }),
             gx as i32,
             (top as i32) + dpi(90),
             col_w as i32,
@@ -559,7 +564,7 @@ fn paint(h: HWND) {
         let moon_x = pad + dpi(20) as f32;
         glyphs::moon(c, moon_x, ay + dpi(20) as f32, dpi(15) as f32, theme.text);
         c.text(
-            "Appearance",
+            &crate::i18n::tr("Appearance"),
             moon_x as i32 + dpi(14),
             ay as i32 + dpi(8),
             dpi(200),
@@ -615,7 +620,7 @@ fn paint(h: HWND) {
                 );
             }
             c.text(
-                label,
+                &crate::i18n::tr(label),
                 x as i32,
                 sy as i32,
                 seg as i32,
@@ -659,7 +664,7 @@ fn paint(h: HWND) {
         for (hit, label, g, ok, value, missing) in sliders {
             tile(c, pad, y, full, sl_h, &theme);
             c.text(
-                label,
+                &crate::i18n::tr(label),
                 pad as i32 + dpi(14),
                 y as i32 + dpi(6),
                 dpi(200),
@@ -678,7 +683,7 @@ fn paint(h: HWND) {
                 tracks.push((hit, tx, tw));
             } else {
                 c.text(
-                    missing,
+                    &crate::i18n::tr(missing),
                     tx as i32,
                     ty as i32,
                     tw as i32,
@@ -695,7 +700,7 @@ fn paint(h: HWND) {
         let wh = dpi(64) as f32;
         tile(c, pad, y, full, wh, &theme);
         c.text(
-            "Wallpaper",
+            &crate::i18n::tr("Wallpaper"),
             pad as i32 + dpi(14),
             y as i32 + dpi(6),
             dpi(200),
@@ -724,7 +729,7 @@ fn paint(h: HWND) {
             };
             c.fill_rrect(bx, by, bw, bh, bh / 2.0, bg);
             c.text(
-                label,
+                &crate::i18n::tr(label),
                 bx as i32,
                 by as i32,
                 bw as i32,

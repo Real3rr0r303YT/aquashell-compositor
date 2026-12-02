@@ -71,6 +71,8 @@ const CMD_LOCK: u32 = 12;
 const CMD_RESTART: u32 = 13;
 const CMD_WALL_IMAGE: u32 = 14;
 const CMD_WALL_ENGINE: u32 = 15;
+const CMD_SETUP: u32 = 16;
+const CMD_RESTORE_EXPLORER: u32 = 17;
 
 const EMPTY: RECT = RECT {
     left: 0,
@@ -231,7 +233,7 @@ pub fn invalidate() {
 
 /// Shows a short message in the bar (e.g. config errors).
 pub fn show_status(msg: impl Into<String>) {
-    let msg = msg.into();
+    let msg = crate::i18n::tr(&msg.into());
     let _ = STATE.with(|s| {
         s.try_borrow_mut()
             .map(|mut s| s.status = Some((msg, Instant::now())))
@@ -534,7 +536,7 @@ fn slot_width(slot: Slot, m: &Model, regular: &Font, bold: &Font, ht: i32) -> i3
     match slot {
         Slot::Menu => dpi(34),
         Slot::App => text(&m.app_name, bold),
-        Slot::AppMenu(i) => text(appmenu::TITLES[i as usize], regular),
+        Slot::AppMenu(i) => text(&crate::i18n::tr(appmenu::TITLES[i as usize]), regular),
         Slot::Title => {
             if cfg.topbar.show_window_title {
                 FLEX
@@ -641,7 +643,7 @@ fn paint(h: HWND) {
                 }
                 Slot::AppMenu(i) => {
                     c.text(
-                        appmenu::TITLES[i as usize],
+                        &crate::i18n::tr(appmenu::TITLES[i as usize]),
                         x,
                         0,
                         sw,
@@ -813,12 +815,22 @@ fn show_aquashell_menu(h: HWND, left: i32) {
             crate::startmenu::is_active(),
         ),
         Entry::item(CMD_OPEN_LOG, "Open Log File"),
+        Entry::item(CMD_SETUP, "Setup Wizard\u{2026}"),
         Entry::Separator,
         Entry::item(CMD_SLEEP, "Sleep"),
         Entry::item(CMD_LOCK, "Lock Screen").shortcut("Win+L"),
         Entry::item(CMD_RESTART, "Restart Shell"),
         Entry::Separator,
     ];
+    let shell_override = aquashell_ipc::shell::current_shell()
+        .is_some_and(|v| aquashell_ipc::shell::is_aquashell(&v));
+    if cfg.general.mode == "replace_shell" || shell_override {
+        let at = entries.len() - 1;
+        entries.insert(
+            at,
+            Entry::item(CMD_RESTORE_EXPLORER, "Restore Windows Explorer"),
+        );
+    }
     if cfg.general.show_support_link {
         entries.push(Entry::item(
             CMD_SUPPORT,
@@ -829,6 +841,14 @@ fn show_aquashell_menu(h: HWND, left: i32) {
     let (x, y, up) = menu_anchor(h, left);
     match popover::popup(&entries, x, y, up) {
         Some(CMD_ABOUT) => super::about::show(),
+        Some(CMD_SETUP) => super::setup::show(),
+        Some(CMD_RESTORE_EXPLORER) => match crate::shellmode::command("restore-explorer") {
+            Ok(_) => show_status(crate::i18n::pick(
+                "Explorer is your shell again",
+                "Der Explorer ist wieder deine Shell",
+            )),
+            Err(e) => show_status(e),
+        },
         Some(CMD_SUPPORT) => {
             crate::os::shell_open(aquashell_ipc::SUPPORT_URL, None);
         }

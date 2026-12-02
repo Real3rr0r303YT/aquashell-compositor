@@ -88,7 +88,7 @@ impl Entry {
     pub fn item(id: u32, label: impl Into<String>) -> Entry {
         Entry::Item {
             id,
-            label: label.into(),
+            label: crate::i18n::tr(&label.into()),
             checked: false,
             enabled: true,
             shortcut: String::new(),
@@ -111,13 +111,13 @@ impl Entry {
     }
 
     pub fn header(label: impl Into<String>) -> Entry {
-        Entry::Header(label.into())
+        Entry::Header(crate::i18n::tr(&label.into()))
     }
 
     pub fn toggle(id: u32, label: impl Into<String>, on: bool) -> Entry {
         Entry::Toggle {
             id,
-            label: label.into(),
+            label: crate::i18n::tr(&label.into()),
             on,
         }
     }
@@ -148,7 +148,7 @@ impl Entry {
     /// Adds right-aligned muted detail text (items only).
     pub fn detail(mut self, text: impl Into<String>) -> Entry {
         if let Entry::Item { detail, .. } = &mut self {
-            *detail = text.into();
+            *detail = crate::i18n::tr(&text.into());
         }
         self
     }

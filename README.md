@@ -8,7 +8,10 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**Website:** https://real3rr0r303yt.github.io/aquashell-compositor/
+**[Download for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe)** · [All releases](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest) ·
+[Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
+
+[Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT)
 
 ![AquaShell running on a Windows desktop: a glass menu bar along the top edge and a floating glass dock at the bottom](docs/assets/aquashell-preview.png)
 
@@ -16,7 +19,8 @@ app launcher, configured from one TOML file.
 
 - [Features](#features)
 - [Requirements](#requirements)
-- [Build and install](#build-and-install)
+- [Download and install](#download-and-install)
+- [Build from source](#build-from-source)
 - [Safe first run](#safe-first-run)
 - [Emergency restore](#emergency-restore)
 - [Configuration](#configuration)
@@ -64,6 +68,20 @@ app launcher, configured from one TOML file.
 - The work area is adjusted so maximized windows don't cover the bar or the dock.
 - Always restored on quit, crash or kill, by a watchdog process and a panic handler.
 
+### Setup, languages and modes
+
+- A setup wizard opens on the first start (and from *Setup Wizard…* in the AquaShell menu, `aquashell --setup`
+  or `aquashellctl setup`). Step one picks the UI language: English or Deutsch. Menus, panels, the Control
+  Center and the About card switch at once. The repository and documentation stay in English.
+- Step two picks the mode:
+  - **Overlay** (`mode = "overlay"`, recommended): Explorer keeps running. AquaShell hides the taskbar and shows
+    the top bar, dock and Applications Finder. Quitting restores everything immediately.
+  - **Replace Windows Explorer** (`mode = "replace_shell"`): AquaShell becomes this user's shell from the next
+    sign-in. Only `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` is written, never
+    `HKLM`, so other accounts keep Explorer. Undo it with *Restore Windows Explorer* (Start menu or AquaShell
+    menu), `aquashellctl shell restore-explorer` or `aquashell --restore-explorer`. The last two also work from
+    Task Manager (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> → *Run new task*) and without a running AquaShell.
+
 ### Wallpaper
 
 - Pick a static image (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.webp`) or a Wallpaper Engine scene from the AquaShell menu ("Choose Wallpaper Image…", "Choose Wallpaper Engine Scene…"), from the Wallpaper tile in the Control Center, or with `aquashellctl wallpaper`.
@@ -108,7 +126,25 @@ To build from source:
   [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the
   *Desktop development with C++* workload, then run `rustup default stable-x86_64-pc-windows-msvc`.
 
-## Build and install
+## Download and install
+
+1. Download [`aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) from the [latest release](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest).
+   The binaries are not code-signed yet; if SmartScreen warns you, choose *More info* → *Run anyway*.
+2. Run it. It installs for your account only, without administrator rights:
+   - `aquashell.exe`, `aquashellctl.exe` and `config\aquashell.toml` go to `%LocalAppData%\Programs\AquaShell\`.
+   - That folder is added to your user `PATH`, so `aquashellctl` works in any new terminal.
+   - Start menu entries *AquaShell*, *Restore Windows Explorer* and *AquaShell Setup Wizard* are created, so
+     pressing the Windows key and typing "AquaShell" finds it.
+3. Start AquaShell and follow the setup: language, then overlay or shell mode.
+
+Uninstall from *Settings → Apps*. The uninstaller first quits AquaShell, restores the taskbar and removes the
+per-user `Shell` value, then removes the files and the `PATH` entry. Your settings in `%APPDATA%\AquaShell` are
+kept. Prefer no installer? `aquashell-windows-x64.zip` in the same release has the same files.
+
+Releases are built by [`.github/workflows/release.yml`](.github/workflows/release.yml) for every `v*` tag, with
+the Inno Setup script [`installer/aquashell.iss`](installer/aquashell.iss).
+
+## Build from source
 
 ```powershell
 git clone https://github.com/Real3rr0r303YT/aquashell-compositor.git
@@ -130,7 +166,7 @@ On first start AquaShell writes its configuration to `%APPDATA%\AquaShell\aquash
 `aquashell.exe` accepts these options:
 
 ```text
-aquashell [--config <FILE>] [--restore-taskbar] [--help] [--version] [--about]
+aquashell [--config <FILE>] [--setup] [--restore-taskbar] [--restore-explorer] [--help] [--version] [--about]
 ```
 
 To start AquaShell with Windows, put a shortcut to `aquashell.exe` into `shell:startup`.
@@ -157,6 +193,7 @@ If something still looks wrong:
 | Hotkey | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd> |
 | CLI | `aquashellctl emergency-restore` |
 | Without a running AquaShell | `aquashell --restore-taskbar` |
+| Explorer as shell again | Start menu → *Restore Windows Explorer*, `aquashellctl shell restore-explorer` or `aquashell --restore-explorer` (also from Task Manager → *Run new task*) |
 | Native Start menu only | `aquashellctl start-menu-native` or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> |
 | Last resort | Task Manager → *Windows Explorer* → *Restart* |
 
@@ -174,6 +211,9 @@ automatic. The tables below list every key with its default; the commented refer
 
 | Key | Default | Description |
 | --- | --- | --- |
+| `language` | `"en"` | UI language: `"en"` (English) or `"de"` (Deutsch). |
+| `mode` | `"overlay"` | `"overlay"` keeps Explorer; `"replace_shell"` makes AquaShell this user's shell (HKCU only) from the next sign-in. |
+| `setup_done` | `false` | The setup wizard opens on start while this is `false`. |
 | `hide_taskbar` | `false` | Hide the native taskbar while AquaShell runs. Always restored on exit, crash or kill. |
 | `intercept_start_menu` | `false` | A lone press of the Windows key opens the Applications Finder instead of Start. |
 | `intercept_ctrl_esc` | `true` | Also replace Ctrl+Esc (the other Start menu shortcut). |
@@ -430,6 +470,8 @@ aquashellctl --help | --version | --about
 | `bluetooth` | Show the Bluetooth status |
 | `emergency-restore` | Restore taskbar, work area and Start menu now |
 | `wallpaper` | wallpaper set <image> \| engine <project.json or id> \| clear \| status |
+| `setup` | Open the setup wizard (language and mode) |
+| `shell` | shell status \| replace \| restore-explorer (per-user, HKCU only; works without a running AquaShell) |
 | `quit` | Exit AquaShell safely and restore the taskbar |
 
 Window commands act on the focused window. When typed into a terminal, that is the terminal itself, so they
@@ -519,7 +561,7 @@ AquaShell is an independent project and is not affiliated with Apple or Microsof
 
 ## Support
 
-AquaShell is free. If you would like to support its development:
+AquaShell is free. [Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT). If you would like to support its development:
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-3rr0r303YT-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 

@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
-use aquashell_ipc::{Command, PIPE_NAME, REPO_URL, SUPPORT_URL};
+use aquashell_ipc::{shell, Command, CREATOR_CREDIT, PIPE_NAME, REPO_URL, SUPPORT_URL, TIKTOK_URL};
 
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_PIPE_BUSY: i32 = 231;
@@ -47,12 +47,14 @@ fn print_help() {
     println!("    -V, --version    Print the version");
     println!("        --about      Print license and project information");
     println!();
+    println!("{CREATOR_CREDIT}: {TIKTOK_URL}");
     println!("Enjoying AquaShell? Support development: {SUPPORT_URL}");
 }
 
 fn print_about() {
     println!("AquaShell Compositor {}", env!("CARGO_PKG_VERSION"));
     println!("A calm, macOS-inspired desktop shell layer for Windows 10 and Windows 11.");
+    println!("{CREATOR_CREDIT} - {TIKTOK_URL}");
     println!();
     println!("Copyright (C) 2026 Real3rr0r303YT");
     println!("License: GNU General Public License v3.0 or later <https://www.gnu.org/licenses/gpl-3.0.html>");
@@ -95,6 +97,57 @@ fn send(cmd: Command, arg: &str) -> Result<String, String> {
     Ok(reply)
 }
 
+/// `shell status | replace | restore-explorer`. Goes through a running
+/// AquaShell (so its config follows), and works on its own when AquaShell
+/// is not running - restoring Explorer must never depend on the daemon.
+fn shell_command(arg: &str) -> ExitCode {
+    let sub = arg.trim().to_ascii_lowercase();
+    if let Ok(reply) = send(Command::Shell, &sub) {
+        let mut lines = reply.lines();
+        let status = lines.next().unwrap_or_default();
+        if let Some(reason) = status.strip_prefix("error: ") {
+            eprintln!("error: {reason}");
+            return ExitCode::FAILURE;
+        }
+        for line in lines {
+            println!("{line}");
+        }
+        return ExitCode::SUCCESS;
+    }
+    let result = match sub.as_str() {
+        "" | "status" => Ok(vec![shell::status()]),
+        "restore-explorer" | "restore" | "overlay" => shell::restore_explorer(),
+        "replace" | "replace-shell" | "replace_shell" => {
+            let exe = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("aquashell.exe")))
+                .ok_or_else(|| "cannot locate aquashell.exe".to_string());
+            exe.and_then(|exe| shell::set_shell(&exe)).map(|()| {
+                vec![
+                    shell::status(),
+                    "Sign out and back in to start AquaShell as your shell.".into(),
+                    "Undo: aquashellctl shell restore-explorer".into(),
+                ]
+            })
+        }
+        other => Err(format!(
+            "unknown shell command '{other}' (use status, replace or restore-explorer)"
+        )),
+    };
+    match result {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(first) = args.first() else {
@@ -130,6 +183,9 @@ fn main() -> ExitCode {
     if arg.contains('\n') {
         eprintln!("error: arguments must not contain line breaks");
         return ExitCode::from(2);
+    }
+    if cmd == Command::Shell {
+        return shell_command(&arg);
     }
     match send(cmd, &arg) {
         Ok(reply) => {

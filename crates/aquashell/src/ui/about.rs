@@ -40,6 +40,7 @@ const TIMER_ANIM: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Button {
+    Credit,
     Coffee,
     Source,
     Close,
@@ -57,7 +58,7 @@ fn hwnd() -> HWND {
 }
 
 fn size() -> (i32, i32) {
-    (dpi(400), dpi(444))
+    (dpi(420), dpi(468))
 }
 
 pub fn show() {
@@ -193,7 +194,11 @@ fn paint(h: HWND) {
         );
         y += dpi(30);
         c.text(
-            &format!("Version {}", env!("CARGO_PKG_VERSION")),
+            &format!(
+                "{} {}",
+                crate::i18n::tr("Version"),
+                env!("CARGO_PKG_VERSION")
+            ),
             0,
             y,
             c.w,
@@ -202,24 +207,71 @@ fn paint(h: HWND) {
             theme.text_muted,
             Align::Center,
         );
+        y += dpi(20);
+        // Creator credit, a quiet link to the TikTok profile.
+        let credit = aquashell_ipc::CREATOR_CREDIT;
+        let cw = super::canvas::Canvas::measure(credit, &small).0;
+        let cx = (c.w - cw) / 2;
+        let credit_color = if hover == Some(Button::Credit) {
+            theme.accent
+        } else {
+            theme.text_muted
+        };
+        c.text(
+            credit,
+            cx,
+            y,
+            cw,
+            dpi(18),
+            &small,
+            credit_color,
+            Align::Center,
+        );
+        buttons.push((
+            Button::Credit,
+            RECT {
+                left: cx,
+                top: y,
+                right: cx + cw,
+                bottom: y + dpi(18),
+            },
+        ));
         y += dpi(30);
 
         let blur = glass::backend(theme.blur);
-        let start = if crate::startmenu::is_active() {
-            "replaced by the Applications Finder"
-        } else {
-            "native"
+        // "Acrylic blur (DWM accent policy)" -> "Acrylic blur": fits one line.
+        let blur = blur.split(" (").next().unwrap_or_default().to_string();
+        let de = crate::i18n::is_german();
+        let start = match (crate::startmenu::is_active(), de) {
+            (true, false) => "replaced by the Applications Finder",
+            (true, true) => "durch Programme ersetzt",
+            (false, false) => "native",
+            (false, true) => "Windows-Standard",
         };
-        let dwm = if os::is_windows_11() {
-            "DWM: rounded corners, dark title bars"
+        let dwm = match (os::is_windows_11(), de) {
+            (true, false) => "DWM: rounded corners, dark title bars",
+            (true, true) => "DWM: abgerundete Ecken, dunkle Titelleisten",
+            (false, false) => "DWM: square corners (Windows 10), rounded glass regions",
+            (false, true) => "DWM: eckige Fenster (Windows 10), runde Glasflächen",
+        };
+        let shell_mode = if cfg.general.mode == "replace_shell" {
+            crate::i18n::pick("Mode: replaces Explorer", "Modus: ersetzt den Explorer")
         } else {
-            "DWM: square corners (Windows 10), rounded glass regions"
+            crate::i18n::pick("Mode: overlay", "Modus: Overlay")
         };
         for line in [
             os::os_label(),
-            format!("Appearance: {} \u{b7} Glass: {blur}", mode_name(theme.mode)),
+            format!(
+                "{}: {} \u{b7} {}: {blur}",
+                crate::i18n::tr("Appearance"),
+                crate::i18n::tr(mode_name(theme.mode)),
+                crate::i18n::pick("Glass", "Glas")
+            ),
             dwm.to_string(),
-            format!("Start menu: {start}"),
+            format!(
+                "{}: {start} \u{b7} {shell_mode}",
+                crate::i18n::pick("Start menu", "Startmenü")
+            ),
         ] {
             c.text(
                 &line,
@@ -236,8 +288,14 @@ fn paint(h: HWND) {
         y += dpi(10);
         for line in [
             "Copyright \u{a9} 2026 Real3rr0r303YT",
-            "Free software under the GNU General Public License v3.0.",
-            "This program comes with ABSOLUTELY NO WARRANTY.",
+            crate::i18n::pick(
+                "Free software under the GNU General Public License v3.0.",
+                "Freie Software unter der GNU General Public License v3.0.",
+            ),
+            crate::i18n::pick(
+                "This program comes with ABSOLUTELY NO WARRANTY.",
+                "Dieses Programm wird OHNE JEDE GEWÄHRLEISTUNG bereitgestellt.",
+            ),
         ] {
             c.text(
                 line,
@@ -261,6 +319,10 @@ fn paint(h: HWND) {
         }
         specs.push((Button::Source, "Source Code"));
         specs.push((Button::Close, "Close"));
+        let specs: Vec<(Button, String)> = specs
+            .into_iter()
+            .map(|(b, l)| (b, crate::i18n::tr(l)))
+            .collect();
         let gap = dpi(8);
         let widths: Vec<i32> = specs
             .iter()
@@ -273,7 +335,7 @@ fn paint(h: HWND) {
             let (fill, fg) = match kind {
                 Button::Coffee => (Rgba::rgb(255, 221, 0), Rgba::rgb(27, 27, 27)),
                 Button::Close => (theme.accent, theme.on_accent),
-                Button::Source => (theme.hover, theme.text),
+                Button::Source | Button::Credit => (theme.hover, theme.text),
             };
             let fill = if hovered {
                 fill.mix(Rgba::WHITE, 0.18)
@@ -361,6 +423,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_LBUTTONUP => {
             let (x, y) = point_from_lparam(lparam);
             match button_at(x, y) {
+                Some(Button::Credit) => {
+                    hide();
+                    os::shell_open(aquashell_ipc::TIKTOK_URL, None);
+                }
                 Some(Button::Coffee) => {
                     hide();
                     os::shell_open(aquashell_ipc::SUPPORT_URL, None);
