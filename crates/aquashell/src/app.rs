@@ -158,12 +158,7 @@ pub fn shutdown() {
 // ---------------------------------------------------------------------------
 
 fn apply_taskbar(cfg: &Config) {
-    if cfg.general.hide_taskbar {
-        crate::safety::spawn_watchdog();
-        crate::taskbar::hide();
-    } else if crate::taskbar::is_hidden() {
-        crate::taskbar::restore();
-    }
+    crate::taskbar::apply(cfg.general.hide_taskbar);
 }
 
 fn register_hotkeys(cfg: &Config) {
@@ -384,7 +379,7 @@ fn handle_command(cmd: Command) -> String {
             Reload::Unchanged => ok_reply("configuration unchanged"),
         },
         Command::RestoreTaskbar => {
-            crate::taskbar::restore();
+            crate::taskbar::emergency_restore();
             ok_reply("taskbar restored")
         }
         Command::StartMenu => ok_reply(&format!("start menu: {}", start_menu_state())),
@@ -404,7 +399,7 @@ fn handle_command(cmd: Command) -> String {
         Command::Bluetooth => ok_reply(&crate::sys::bluetooth::describe()),
         Command::EmergencyRestore => {
             startmenu::set_active(false);
-            crate::taskbar::restore();
+            crate::taskbar::emergency_restore();
             topbar::show_status("Taskbar and Start menu restored");
             ok_reply("taskbar, work area and native Start menu restored")
         }
@@ -466,6 +461,7 @@ unsafe extern "system" fn core_wndproc(
                     crate::taskbar::hide_windows();
                     topbar::reposition();
                     dock::reposition();
+                    crate::workarea::enforce();
                 }
                 _ => {}
             }

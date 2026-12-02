@@ -29,6 +29,7 @@ mod dwm;
 mod hotkeys;
 mod ipc;
 mod logger;
+mod monitors;
 mod os;
 mod safety;
 mod startmenu;
@@ -36,6 +37,7 @@ mod sys;
 mod taskbar;
 mod ui;
 mod wm;
+mod workarea;
 
 use std::path::PathBuf;
 
@@ -56,7 +58,7 @@ fn print_help() {
     println!("OPTIONS:");
     println!("    -c, --config <FILE>    Use a specific aquashell.toml");
     println!(
-        "        --restore-taskbar  Show the native taskbar again (emergency helper) and exit"
+        "        --restore-taskbar  Restore the native taskbar, auto-hide setting and work areas, then exit"
     );
     println!("    -h, --help             Print this help");
     println!("    -V, --version          Print the version");
@@ -104,8 +106,9 @@ fn main() {
             }
             "--restore-taskbar" => {
                 attach_console();
-                taskbar::force_restore();
-                println!("Native taskbar restored.");
+                for line in taskbar::restore_standalone() {
+                    println!("{line}");
+                }
                 return;
             }
             "--watchdog" => {

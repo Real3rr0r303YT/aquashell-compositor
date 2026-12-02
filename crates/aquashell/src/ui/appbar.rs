@@ -16,6 +16,13 @@
 
 //! Application desktop toolbar ("AppBar") registration, so maximized
 //! windows do not cover the top bar (and optionally the dock).
+//!
+//! The AppBar API owns the reservation of AquaShell's own surfaces; see
+//! `workarea.rs` for how this cooperates with `SPI_SETWORKAREA`. Every rectangle
+//! the shell grants is recorded here so the work-area corrector can compute
+//! targets without ever subtracting a reservation twice.
+
+use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
@@ -32,7 +39,7 @@ const ABM_REMOVE: u32 = 0x1;
 const ABM_QUERYPOS: u32 = 0x2;
 const ABM_SETPOS: u32 = 0x3;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     Top,
     Bottom,
@@ -48,8 +55,41 @@ fn data(hwnd: HWND) -> APPBARDATA {
     abd
 }
 
+/// A reservation the shell granted to one of our app bars.
+#[derive(Clone, Copy)]
+pub struct Reservation {
+    hwnd: isize,
+    pub edge: Edge,
+    pub rect: RECT,
+}
+
+static GRANTED: Mutex<Vec<Reservation>> = Mutex::new(Vec::new());
+
+fn record(hwnd: HWND, edge: Edge, rect: RECT) {
+    if let Ok(mut g) = GRANTED.lock() {
+        g.retain(|r| r.hwnd != hwnd as isize);
+        g.push(Reservation {
+            hwnd: hwnd as isize,
+            edge,
+            rect,
+        });
+    }
+}
+
+fn forget(hwnd: HWND) {
+    if let Ok(mut g) = GRANTED.lock() {
+        g.retain(|r| r.hwnd != hwnd as isize);
+    }
+}
+
+/// Everything currently reserved by AquaShell's app bars.
+pub fn reservations() -> Vec<Reservation> {
+    GRANTED.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
 /// Registers `hwnd` as an app bar (removing a stale registration first).
 pub fn register(hwnd: HWND) {
+    forget(hwnd);
     let mut abd = data(hwnd);
     unsafe {
         SHAppBarMessage(ABM_REMOVE, &mut abd);
@@ -58,6 +98,7 @@ pub fn register(hwnd: HWND) {
 }
 
 pub fn remove(hwnd: HWND) {
+    forget(hwnd);
     let mut abd = data(hwnd);
     unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
 }
@@ -127,6 +168,7 @@ pub fn reserve(hwnd: HWND, edge: Edge, thickness: i32) -> RECT {
         clamp(&mut abd.rc, edge, thickness);
         SHAppBarMessage(ABM_SETPOS, &mut abd);
     }
+    record(hwnd, edge, abd.rc);
     abd.rc
 }
 
