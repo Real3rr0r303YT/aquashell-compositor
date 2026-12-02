@@ -72,6 +72,7 @@ enum Hit {
     Volume,
     WallImage,
     WallEngine,
+    Game,
 }
 
 #[derive(Default)]
@@ -98,7 +99,14 @@ fn hwnd() -> HWND {
 }
 
 fn size() -> (i32, i32) {
-    (dpi(336), dpi(464))
+    (dpi(336), dpi(538))
+}
+
+/// Repaints the open Control Center (Game Mode switched elsewhere).
+pub fn invalidate() {
+    if is_open() {
+        unsafe { InvalidateRect(hwnd(), std::ptr::null(), 0) };
+    }
 }
 
 pub fn is_open() -> bool {
@@ -556,10 +564,59 @@ fn paint(h: HWND) {
         );
         hits.push((Hit::Blur, rect(gx, top, col_w, tile_h)));
 
-        // Appearance tile: segmented control.
-        let ay = top + tile_h + gap;
-        let ah = dpi(72) as f32;
+        // Game Mode tile.
+        let gy = top + tile_h + gap;
+        let gh = dpi(64) as f32;
         let full = w - 2.0 * pad;
+        tile(c, pad, gy, full, gh, &theme);
+        let game_on = crate::gaming::is_active();
+        let gr = dpi(18) as f32;
+        let gcx = pad + dpi(12) as f32 + gr;
+        let gcy = gy + gh / 2.0;
+        round_button(
+            c,
+            gcx,
+            gcy,
+            gr,
+            game_on,
+            Glyph::Gamepad,
+            hover == Some(Hit::Game),
+            &theme,
+        );
+        let gtx = (gcx + gr) as i32 + dpi(10);
+        let gtw = (pad + full) as i32 - gtx - dpi(12);
+        c.text(
+            &crate::i18n::tr("Game Mode"),
+            gtx,
+            gcy as i32 - dpi(17),
+            gtw,
+            dpi(18),
+            &title,
+            theme.text,
+            Align::Left,
+        );
+        let game_sub = if game_on {
+            "On"
+        } else if cfg.gaming.auto_enable {
+            "Automatic for fullscreen games"
+        } else {
+            "Off"
+        };
+        c.text(
+            &crate::i18n::tr(game_sub),
+            gtx,
+            gcy as i32 + dpi(1),
+            gtw,
+            dpi(16),
+            &small,
+            theme.text_muted,
+            Align::Left,
+        );
+        hits.push((Hit::Game, rect(pad, gy, full, gh)));
+
+        // Appearance tile: segmented control.
+        let ay = gy + gh + gap;
+        let ah = dpi(72) as f32;
         tile(c, pad, ay, full, ah, &theme);
         let moon_x = pad + dpi(20) as f32;
         glyphs::moon(c, moon_x, ay + dpi(20) as f32, dpi(15) as f32, theme.text);
@@ -823,6 +880,9 @@ fn click(h: HWND, hit: Hit) {
                 crate::wallpaper::pick_engine_scene();
             }
             return;
+        }
+        Hit::Game => {
+            crate::gaming::switch(None);
         }
         Hit::Blur => {
             let on = config::current().appearance.glass_blur != "off";

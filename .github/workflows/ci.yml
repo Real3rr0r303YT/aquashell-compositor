@@ -34,6 +34,10 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Check that README and website match the version
+        shell: pwsh
+        run: ./scripts/check-docs.ps1
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

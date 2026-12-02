@@ -51,6 +51,32 @@ pub struct Config {
     pub rules: Vec<Rule>,
     pub ignore: Ignore,
     pub wallpaper: Wallpaper,
+    pub gaming: Gaming,
+}
+
+/// `[gaming]`: Game Mode.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Gaming {
+    /// Turn Game Mode on while a fullscreen game is in the foreground.
+    pub auto_enable: bool,
+    /// Run the game in front at high priority while Game Mode is on.
+    pub boost_priority: bool,
+    /// Hide the top bar and the dock while a fullscreen game is in front.
+    pub hide_bars: bool,
+    /// Show the "Game Mode On" pill when Game Mode switches.
+    pub show_pill: bool,
+}
+
+impl Default for Gaming {
+    fn default() -> Self {
+        Self {
+            auto_enable: true,
+            boost_priority: true,
+            hide_bars: true,
+            show_pill: true,
+        }
+    }
 }
 
 /// `[wallpaper]`: static images and Wallpaper Engine scenes.
@@ -109,6 +135,13 @@ pub struct General {
     /// Show the AquaShell login screen first when AquaShell starts as the
     /// shell at sign-in (`mode = "replace_shell"`).
     pub show_login_screen_on_boot: bool,
+    /// Ask for the password on the login screen at sign-in. Windows has
+    /// already signed the user in at that point, so by default a click or
+    /// Enter unlocks it.
+    pub require_password_on_boot: bool,
+    /// Ask for the password when the lock screen is opened later
+    /// (`aquashellctl lock`, the menu, `aquashell --lock`).
+    pub require_password_on_lock: bool,
     /// Replaced by `show_login_screen_on_boot` in 0.6 and ignored: the 0.5
     /// config template always wrote `false` here.
     #[serde(rename = "lock_on_start")]
@@ -352,6 +385,8 @@ impl Default for General {
             mode: "overlay".into(),
             setup_done: false,
             show_login_screen_on_boot: true,
+            require_password_on_boot: false,
+            require_password_on_lock: true,
             legacy_lock_on_start: None,
         }
     }

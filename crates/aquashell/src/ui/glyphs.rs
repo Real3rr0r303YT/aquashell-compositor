@@ -39,6 +39,8 @@ pub enum Glyph {
     Headphones,
     Keyboard,
     Mouse,
+    /// A game controller (Game Mode).
+    Gamepad,
 }
 
 #[inline]
@@ -512,6 +514,35 @@ fn mouse(c: &mut Canvas, cx: f32, cy: f32, size: f32, color: Rgba) {
     );
 }
 
+/// A controller: a rounded body with two grips, a D-pad and two buttons cut
+/// out of it.
+fn gamepad(c: &mut Canvas, cx: f32, cy: f32, size: f32, color: Rgba) {
+    let s = size;
+    raster(
+        c,
+        cx - s * 0.5,
+        cy - s * 0.32,
+        s,
+        s * 0.64,
+        color,
+        |px, py| {
+            let (x, y) = (px - cx, py - cy);
+            let bar = sd_segment(x, y, -s * 0.2, -s * 0.05, s * 0.2, -s * 0.05) - s * 0.15;
+            let left = sd_segment(x, y, -s * 0.24, -s * 0.02, -s * 0.33, s * 0.17) - s * 0.11;
+            let right = sd_segment(x, y, s * 0.24, -s * 0.02, s * 0.33, s * 0.17) - s * 0.11;
+            let body = bar.min(left).min(right);
+            let (dx, dy) = (-s * 0.21, -s * 0.05);
+            let arm = s * 0.075;
+            let t = s * 0.027;
+            let dpad = (sd_segment(x, y, dx - arm, dy, dx + arm, dy) - t)
+                .min(sd_segment(x, y, dx, dy - arm, dx, dy + arm) - t);
+            let b1 = ((x - s * 0.16).powi(2) + (y + s * 0.01).powi(2)).sqrt() - s * 0.036;
+            let b2 = ((x - s * 0.25).powi(2) + (y + s * 0.1).powi(2)).sqrt() - s * 0.036;
+            body.max(-dpad.min(b1).min(b2))
+        },
+    );
+}
+
 /// Draws any [`Glyph`] centered at `(cx, cy)`.
 pub fn draw(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, size: f32, color: Rgba) {
     match g {
@@ -532,6 +563,7 @@ pub fn draw(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, size: f32, color: Rgba) 
         Glyph::Headphones => headphones(c, cx, cy, size, color),
         Glyph::Keyboard => keyboard(c, cx, cy, size, color),
         Glyph::Mouse => mouse(c, cx, cy, size, color),
+        Glyph::Gamepad => gamepad(c, cx, cy, size, color),
     }
 }
 
@@ -560,6 +592,7 @@ mod tests {
             Glyph::Drop,
             Glyph::Headphones,
             Glyph::Mouse,
+            Glyph::Gamepad,
         ] {
             draw(&mut c, g, 0.0, 15.0, 24.0, Rgba::WHITE);
         }

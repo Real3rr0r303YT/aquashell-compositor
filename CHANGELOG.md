@@ -4,6 +4,50 @@ All notable changes to AquaShell Compositor. Versions follow [Semantic Versionin
 each release is published on the [Releases page](https://github.com/Real3rr0r303YT/aquashell-compositor/releases)
 with `aquashell-setup.exe` and `aquashell-windows-x64.zip`.
 
+## 0.8.0 - 2026-12-02
+
+### Fixed
+
+- **The lock screen rejected the correct password.** It checked only the local account name with one
+  `LogonUserW` call, which fails for many Microsoft accounts. The check now tries, at most twice per attempt so
+  the account lockout policy is never hit by one typo:
+  - the local account name (`GetUserNameW`) on this PC, or on its domain;
+  - after "wrong user name or password" only: the Microsoft account (`MicrosoftAccount\name@example.com`) or the
+    user principal name of a work or school account (`GetUserNameExW`).
+
+  When Windows accepts the password but refuses the interactive logon type (1385) or reports an account
+  restriction (1327), the same name is checked as an unlock and a network logon. Win32 error codes are written
+  to the log; the password never is.
+- Enter, Ctrl+Enter and pasted line breaks can no longer end up in the password.
+- **Black desktop in shell mode.** Without Explorer, `PaintDesktop` draws only the background color for JPEG
+  and PNG wallpapers. AquaShell now decodes the Windows wallpaper itself on a worker thread and draws it on
+  every monitor, and reloads it when the wallpaper changes.
+
+### Added
+
+- **PIN and Windows Hello on the lock screen.** *Use PIN or Windows Hello* locks Windows; when Windows reports
+  the session unlocked (`WTS_SESSION_UNLOCK`), the AquaShell lock screen unlocks as well. It is highlighted on
+  PCs that only allow Windows Hello sign-in.
+- `[general] require_password_on_boot = false`: at sign-in in shell mode, Windows has already checked the user,
+  so a click or Enter unlocks the login screen. `require_password_on_lock = true` keeps the password for locks
+  opened later. Both are switches in *Settings → General*.
+- A *Caps Lock is on* hint under the password field.
+- **Game Mode.** Turns on while a fullscreen game is in the foreground (`[gaming] auto_enable = true`) or by
+  hand. It hides the top bar and the dock while the game is in front, runs the game at high priority (restored
+  on Alt+Tab and when Game Mode ends), pauses Wi-Fi/Bluetooth polling, wallpaper sampling and the Start menu
+  replacement, and shows a short *Game Mode On* glass pill.
+  - Control Center tile, *Settings → Gaming*, `aquashellctl gaming on|off|toggle|status`.
+  - `[gaming]` keys: `auto_enable`, `boost_priority`, `hide_bars`, `show_pill`.
+- A two-tone Files icon (light and deep blue halves with a white folder) and a Terminal icon with a title strip
+  and a `>_` prompt in the built-in icon set.
+- `scripts/check-docs.ps1`, run by CI: the version in `Cargo.toml` must appear in the README, the website, the
+  changelog and the installer script, and every screenshot they reference must exist.
+
+### Unchanged safety net
+
+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>, `aquashell --restore-explorer`, the Start menu
+entry *Restore Windows Explorer* and the crash watchdog work as before. Only `HKCU` is written.
+
 ## 0.6.0 - 2026-12-02
 
 ### Fixed

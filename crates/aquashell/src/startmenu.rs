@@ -499,8 +499,27 @@ fn stop_hook_thread() {
     let _ = t.join();
 }
 
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Game Mode: stops the replacement for a while without changing the
+/// setting, then starts it again.
+pub fn pause(paused: bool) {
+    if paused {
+        if ACTIVE.swap(false, Ordering::SeqCst) {
+            PAUSED.store(true, Ordering::SeqCst);
+            stop_hook_thread();
+            log::info!("start menu replacement paused");
+        }
+    } else if PAUSED.swap(false, Ordering::SeqCst) {
+        ACTIVE.store(true, Ordering::SeqCst);
+        start_hook_thread();
+        log::info!("start menu replacement resumed");
+    }
+}
+
 /// Turns the replacement on or off right now.
 pub fn set_active(on: bool) {
+    PAUSED.store(false, Ordering::SeqCst);
     let was = ACTIVE.swap(on, Ordering::SeqCst);
     if on {
         start_hook_thread();

@@ -23,9 +23,11 @@
 
 mod app;
 mod apps;
+mod auth;
 mod clock;
 mod config;
 mod dwm;
+mod gaming;
 mod hotkeys;
 mod i18n;
 mod ipc;

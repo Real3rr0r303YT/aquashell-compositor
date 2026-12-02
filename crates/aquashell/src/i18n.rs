@@ -179,6 +179,8 @@ fn german(s: &str) -> Option<&'static str> {
         "Dark" => "Dunkel",
         "Clear" => "Klar",
         "Glass Blur" => "Glasunschärfe",
+        "Game Mode" => "Spielmodus",
+        "Automatic for fullscreen games" => "Automatisch bei Vollbildspielen",
         "Display" => "Display",
         "Wallpaper" => "Hintergrundbild",
         "Choose Image\u{2026}" => "Bild wählen\u{2026}",

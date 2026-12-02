@@ -188,6 +188,8 @@ fn network_worker(rx: Receiver<NetJob>) {
         let wait = Duration::from_secs(INTERVAL_S.load(Ordering::SeqCst) as u64);
         let first = match rx.recv_timeout(wait) {
             Ok(job) => Some(job),
+            // Game Mode pauses the periodic Wi-Fi and Bluetooth polling.
+            Err(RecvTimeoutError::Timeout) if crate::gaming::is_active() => continue,
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };

@@ -799,6 +799,18 @@ fn menu_anchor(h: HWND, left: i32) -> (i32, i32, bool) {
 }
 
 /// `true` when the foreground window is the desktop / wallpaper layer.
+/// Hides the top bar and the dock for a fullscreen app or game, or brings
+/// them back.
+pub fn set_fullscreen(fullscreen: bool) {
+    STATE.with(|s| s.borrow_mut().fullscreen = fullscreen);
+    super::dock::set_fullscreen(fullscreen);
+    if fullscreen {
+        unsafe { ShowWindow(hwnd(), SW_HIDE) };
+    } else {
+        reposition();
+    }
+}
+
 fn foreground_is_desktop() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
     let fg = unsafe { GetForegroundWindow() };
@@ -1056,13 +1068,7 @@ fn on_appbar(wparam: WPARAM, lparam: LPARAM) {
             // The desktop itself (Progman / WorkerW, where Wallpaper Engine
             // renders) is never a fullscreen app: keep the bar and dock.
             let fullscreen = lparam != 0 && !foreground_is_desktop();
-            STATE.with(|s| s.borrow_mut().fullscreen = fullscreen);
-            super::dock::set_fullscreen(fullscreen);
-            if fullscreen {
-                unsafe { ShowWindow(hwnd(), SW_HIDE) };
-            } else {
-                reposition();
-            }
+            set_fullscreen(fullscreen);
         }
         _ => {}
     }

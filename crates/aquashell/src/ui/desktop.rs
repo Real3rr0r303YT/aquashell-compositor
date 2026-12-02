@@ -98,6 +98,93 @@ pub fn create() {
     log::info!("desktop window created (no Explorer shell)");
     claim_shell_window(h);
     create_tray_stand_in();
+    load_wallpaper();
+}
+
+/// The wallpaper image, drawn by AquaShell: without Explorer `PaintDesktop`
+/// only draws the background color for JPEG and PNG wallpapers.
+static WALL: std::sync::Mutex<Option<super::canvas::Bitmap>> = std::sync::Mutex::new(None);
+
+/// Loads the Windows wallpaper on a worker thread and repaints the desktop
+/// when it is ready.
+fn load_wallpaper() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let Some(path) = crate::wallpaper::current_windows_wallpaper() else {
+        return;
+    };
+    if !path.is_file() {
+        return;
+    }
+    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    // Enough detail for the screen, decoded once; scaled up when drawn.
+    let scale = (1600.0 / sw.max(1) as f32).min(1.0);
+    let (tw, th) = (
+        ((sw as f32 * scale) as u32).max(1),
+        ((sh as f32 * scale) as u32).max(1),
+    );
+    let h = hwnd() as isize;
+    let spawned = std::thread::Builder::new()
+        .name("aquashell-desktop-wallpaper".into())
+        .spawn(move || {
+            let bmp = crate::wallpaper::thumbnail(&path, tw, th).map(|px| super::canvas::Bitmap {
+                w: tw as i32,
+                h: th as i32,
+                px,
+            });
+            log::info!(
+                "desktop: wallpaper {}",
+                if bmp.is_some() {
+                    "loaded"
+                } else {
+                    "could not be read"
+                }
+            );
+            if let Ok(mut w) = WALL.lock() {
+                *w = bmp;
+            }
+            unsafe { InvalidateRect(h as HWND, std::ptr::null(), 0) };
+        });
+    if spawned.is_err() {
+        log::warn!("desktop: cannot start the wallpaper loader");
+    }
+}
+
+/// Paints the wallpaper on every monitor; `false` when there is none.
+fn paint_wallpaper(h: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    let Some(bmp) = WALL.lock().ok().and_then(|w| w.clone()) else {
+        return false;
+    };
+    let (vx, vy) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    };
+    super::paint_with(h, |c| {
+        c.fill_rrect(
+            0.0,
+            0.0,
+            c.w as f32,
+            c.h as f32,
+            0.0,
+            super::canvas::Rgba::BLACK,
+        );
+        for m in crate::monitors::all() {
+            let r = m.rect.to_win();
+            c.blit_scaled(
+                &bmp,
+                (r.left - vx) as f32,
+                (r.top - vy) as f32,
+                (r.right - r.left) as f32,
+                (r.bottom - r.top) as f32,
+                1.0,
+            );
+        }
+    });
+    true
 }
 
 thread_local! {
@@ -305,11 +392,13 @@ fn show_menu() {
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     crate::safety::guard("desktop", None, || match msg {
         WM_PAINT => {
-            let mut ps: PAINTSTRUCT = std::mem::zeroed();
-            let dc = BeginPaint(h, &mut ps);
-            // Draws the Windows wallpaper (image, fit mode and color).
-            PaintDesktop(dc);
-            EndPaint(h, &ps);
+            if !paint_wallpaper(h) {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let dc = BeginPaint(h, &mut ps);
+                // The Windows background color (or a BMP wallpaper).
+                PaintDesktop(dc);
+                EndPaint(h, &ps);
+            }
             Some(0)
         }
         WM_ERASEBKGND => Some(1),
@@ -326,6 +415,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             Some(0)
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            if msg == WM_SETTINGCHANGE
+                && wparam
+                    == windows_sys::Win32::UI::WindowsAndMessaging::SPI_SETDESKWALLPAPER as usize
+            {
+                load_wallpaper();
+            }
             reposition();
             None
         }

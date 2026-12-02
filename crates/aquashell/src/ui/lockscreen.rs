@@ -19,14 +19,18 @@
 //!
 //! A full-screen window over every monitor: the blurred wallpaper, a large
 //! clock and date, the account's avatar and name, and a password field
-//! checked with `LogonUserW` on a worker thread. Sleep, Restart and Shut
+//! checked on a worker thread (see [`crate::auth`]). Sleep, Restart and Shut
 //! Down sit at the bottom.
+//!
+//! At sign-in in shell mode Windows has already checked the user, so unless
+//! `require_password_on_boot` is set, a click or Enter unlocks.
 //!
 //! This is a privacy screen in front of the desktop, not a replacement for
 //! the Windows lock: Ctrl+Alt+Del still reaches Windows. "Lock Screen" in
-//! the AquaShell menu and Win+L keep using the real Windows lock, and the
-//! "Windows sign-in" link here hands over to it (for PIN, Hello and smart
-//! card sign-in, which `LogonUserW` cannot check).
+//! the AquaShell menu and Win+L keep using the real Windows lock. The
+//! "PIN or Windows Hello" button locks Windows (`LockWorkStation`); when
+//! Windows reports the session unlocked again (`WTS_SESSION_UNLOCK`), this
+//! screen unlocks too.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -52,6 +56,8 @@ const CLASS: &str = "AquaShell.Lock";
 const TIMER_TICK: usize = 1;
 /// Posted by the worker thread: wparam 1 = password accepted.
 const WM_APP_LOGON: u32 = 0x8000 + 41;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WTS_SESSION_UNLOCK: usize = 0x8;
 /// Size of the blurred wallpaper copy (scaled up when drawn).
 const BG_W: u32 = 320;
 const BG_H: u32 = 180;
@@ -79,6 +85,11 @@ thread_local! {
     static REJECTED: Cell<Option<Instant>> = const { Cell::new(None) };
     static BACKGROUND: RefCell<Option<Bitmap>> = const { RefCell::new(None) };
     static LAST_MINUTE: Cell<u16> = const { Cell::new(u16::MAX) };
+    static LAST_CAPS: Cell<bool> = const { Cell::new(false) };
+    /// No password needed: a click or Enter unlocks (sign-in in shell mode).
+    static CLICK_UNLOCK: Cell<bool> = const { Cell::new(false) };
+    /// This PC signs Microsoft accounts in with Windows Hello only.
+    static PASSWORDLESS: Cell<bool> = const { Cell::new(false) };
 }
 
 fn hwnd() -> HWND {
@@ -92,7 +103,7 @@ pub fn is_visible() -> bool {
 
 /// The signed-in account's name.
 fn user_name() -> String {
-    std::env::var("USERNAME").unwrap_or_else(|_| "User".into())
+    crate::auth::sam_name()
 }
 
 /// Two-letter initials for the avatar.
@@ -219,7 +230,20 @@ fn load_background() -> Option<Bitmap> {
     })
 }
 
+/// The lock screen opened on request: asks for the password unless
+/// `require_password_on_lock = false`.
 pub fn show() {
+    open(crate::config::current().general.require_password_on_lock);
+}
+
+/// The login screen at sign-in in shell mode: Windows has signed the user in
+/// already, so it asks for the password only with
+/// `require_password_on_boot = true`.
+pub fn show_boot() {
+    open(crate::config::current().general.require_password_on_boot);
+}
+
+fn open(require_password: bool) {
     if hwnd().is_null() {
         let class = super::register_class(CLASS, Some(wndproc));
         let h = unsafe {
@@ -242,10 +266,20 @@ pub fn show() {
             return;
         }
         HWND_.with(|s| s.set(h));
+        // Unlocking Windows (PIN, Windows Hello, password) unlocks this
+        // screen too.
+        unsafe {
+            windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(
+                h,
+                windows_sys::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION,
+            )
+        };
     }
     BACKGROUND.with(|b| *b.borrow_mut() = load_background());
     wipe_password();
     REJECTED.with(|r| r.set(None));
+    CLICK_UNLOCK.with(|c| c.set(!require_password));
+    PASSWORDLESS.with(|p| p.set(crate::auth::passwordless()));
     // Close every other AquaShell surface that could sit on top.
     super::confirm::hide();
     super::settings::hide();
@@ -297,22 +331,26 @@ fn wipe_password() {
 }
 
 fn submit() {
+    if CLICK_UNLOCK.with(|c| c.get()) {
+        unlock();
+        return;
+    }
     if CHECKING.with(|c| c.get()) {
         return;
     }
     let mut password = PASSWORD.with(|p| p.borrow().clone());
     wipe_password();
+    crate::auth::sanitize(&mut password);
     if password.is_empty() {
         return;
     }
     CHECKING.with(|c| c.set(true));
     let h = hwnd() as isize;
-    let user = user_name();
     let spawned = std::thread::Builder::new()
         .name("aquashell-logon".into())
         .spawn(move || {
             password.push(0);
-            let ok = check_password(&user, &password);
+            let ok = crate::auth::check_password(&password).is_ok();
             password.iter_mut().for_each(|c| *c = 0);
             unsafe { PostMessageW(h as HWND, WM_APP_LOGON, ok as usize, 0) };
         });
@@ -321,33 +359,12 @@ fn submit() {
     }
 }
 
-/// Validates the password of the signed-in account with `LogonUserW`.
-/// `password` is NUL-terminated UTF-16.
-fn check_password(user: &str, password: &[u16]) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::Security::{
-        LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
-    };
-    let domain = match (std::env::var("USERDOMAIN"), std::env::var("COMPUTERNAME")) {
-        (Ok(d), Ok(c)) if !d.eq_ignore_ascii_case(&c) => d,
-        _ => ".".to_string(),
-    };
-    let (u, d) = (os::wide(user), os::wide(&domain));
-    let mut token: HANDLE = std::ptr::null_mut();
-    let ok = unsafe {
-        LogonUserW(
-            u.as_ptr(),
-            d.as_ptr(),
-            password.as_ptr(),
-            LOGON32_LOGON_INTERACTIVE,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut token,
-        )
-    } != 0;
-    if !token.is_null() {
-        unsafe { CloseHandle(token) };
-    }
-    ok
+/// Hands over to the Windows lock for PIN, Windows Hello and smart card
+/// sign-in. This screen stays up until Windows reports the unlock.
+fn windows_sign_in() {
+    log::info!("lock screen: handing over to the Windows lock (PIN, Windows Hello)");
+    wipe_password();
+    power::lock_screen();
 }
 
 fn primary_rect() -> RECT {
@@ -394,6 +411,9 @@ fn paint(h: HWND) {
     let name = user_name();
     let typed = PASSWORD.with(|p| p.borrow().len());
     let checking = CHECKING.with(|c| c.get());
+    let click_unlock = CLICK_UNLOCK.with(|c| c.get());
+    let passwordless = PASSWORDLESS.with(|c| c.get());
+    let caps = !click_unlock && crate::auth::caps_lock();
     let rejected = REJECTED
         .with(|r| r.get())
         .map(|t| t.elapsed().as_secs_f32())
@@ -529,7 +549,46 @@ fn paint(h: HWND) {
             Rgba::WHITE.alpha(0.15),
         );
         let field_font = Font::new(dpi(13), 400);
-        if typed == 0 {
+        if click_unlock {
+            c.text(
+                pick(
+                    "Click or press Enter to unlock",
+                    "Klicken oder Enter zum Entsperren",
+                ),
+                fx + dpi(14),
+                fy,
+                fw - dpi(46),
+                fh,
+                &field_font,
+                white,
+                Align::Center,
+            );
+            let bx = (fx + fw - fh / 2) as f32;
+            let by = (fy + fh / 2) as f32;
+            let br = (fh / 2 - dpi(4)) as f32;
+            c.fill_circle(bx, by, br, Rgba::WHITE.alpha(0.35));
+            c.text(
+                "\u{2192}",
+                (bx - br) as i32,
+                (by - br) as i32,
+                (br * 2.0) as i32,
+                (br * 2.0) as i32,
+                &Font::new(dpi(14), 700),
+                white,
+                Align::Center,
+            );
+            hits.push((Hit::Submit, kit::rect(fx, fy, fw, fh)));
+            // The avatar unlocks too.
+            hits.push((
+                Hit::Submit,
+                kit::rect(
+                    (ax - ar) as i32,
+                    (ay - ar) as i32,
+                    (ar * 2.0) as i32,
+                    (ar * 2.0) as i32,
+                ),
+            ));
+        } else if typed == 0 {
             let placeholder = if checking {
                 pick("Checking\u{2026}", "Wird geprüft\u{2026}")
             } else {
@@ -584,40 +643,55 @@ fn paint(h: HWND) {
         hits.push((Hit::Field, kit::rect(fx, fy, fw, fh)));
         fy += fh + dpi(12);
         let small = Font::new(dpi(12), 400);
-        if rejected.is_some() {
+        let note = if rejected.is_some() {
+            Some(if passwordless {
+                pick(
+                    "Incorrect password. This PC signs in with Windows Hello: use your PIN.",
+                    "Falsches Passwort. Dieser PC meldet mit Windows Hello an: nutze deine PIN.",
+                )
+            } else {
+                pick("Incorrect password", "Falsches Passwort")
+            })
+        } else if caps {
+            Some(pick("Caps Lock is on", "Feststelltaste ist aktiv"))
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            c.text(note, p.left, fy, pw, dpi(18), &small, white, Align::Center);
+        }
+        fy += dpi(26);
+        if !click_unlock {
+            // A glass button: PIN and Windows Hello go through the Windows
+            // lock; it is the main way in for passwordless accounts.
+            let label = pick(
+                "Use PIN or Windows Hello",
+                "PIN oder Windows Hello verwenden",
+            );
+            let lw = Canvas::measure(label, &small).0 + dpi(32);
+            let lh = dpi(28);
+            let lr = kit::rect(p.left + (pw - lw) / 2, fy, lw, lh);
+            let strong = passwordless || hover == Some(Hit::WindowsSignIn);
+            c.fill_rrect(
+                lr.left as f32,
+                lr.top as f32,
+                lw as f32,
+                lh as f32,
+                lh as f32 / 2.0,
+                Rgba::WHITE.alpha(if strong { 0.3 } else { 0.16 }),
+            );
             c.text(
-                pick("Incorrect password", "Falsches Passwort"),
-                p.left,
-                fy,
-                pw,
-                dpi(18),
+                label,
+                lr.left,
+                lr.top,
+                lw,
+                lh,
                 &small,
-                white,
+                if strong { white } else { soft },
                 Align::Center,
             );
+            hits.push((Hit::WindowsSignIn, lr));
         }
-        fy += dpi(22);
-        let link = pick(
-            "Use Windows sign-in (PIN, Windows Hello)",
-            "Windows-Anmeldung verwenden (PIN, Windows Hello)",
-        );
-        let lw = Canvas::measure(link, &small).0;
-        let lr = kit::rect(p.left + (pw - lw) / 2, fy, lw, dpi(18));
-        c.text(
-            link,
-            lr.left,
-            lr.top,
-            lw,
-            dpi(18),
-            &small,
-            if hover == Some(Hit::WindowsSignIn) {
-                white
-            } else {
-                soft
-            },
-            Align::Center,
-        );
-        hits.push((Hit::WindowsSignIn, lr));
 
         // Power buttons, bottom centre.
         let buttons = [
@@ -682,10 +756,7 @@ fn click(hit: Hit) {
     match hit {
         Hit::Submit => submit(),
         Hit::Field => {}
-        Hit::WindowsSignIn => {
-            unlock();
-            power::lock_screen();
-        }
+        Hit::WindowsSignIn => windows_sign_in(),
         Hit::Sleep => power::sleep(),
         Hit::Restart => power::perform(PowerAction::Restart),
         Hit::ShutDown => power::perform(PowerAction::ShutDown),
@@ -725,7 +796,20 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             InvalidateRect(h, std::ptr::null(), 0);
             Some(0)
         }
-        WM_KEYDOWN => Some(0),
+        WM_KEYDOWN => {
+            // Caps Lock hint.
+            if wparam == 0x14 {
+                InvalidateRect(h, std::ptr::null(), 0);
+            }
+            Some(0)
+        }
+        WM_WTSSESSION_CHANGE => {
+            if wparam == WTS_SESSION_UNLOCK && is_visible() {
+                log::info!("lock screen: Windows session unlocked");
+                unlock();
+            }
+            Some(0)
+        }
         WM_MOUSEMOVE => {
             let (x, y) = point_from_lparam(lparam);
             let b = HITS.with(|v| kit::hit(&v.borrow(), x, y));
@@ -770,6 +854,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             if GetForegroundWindow() != h {
                 SetForegroundWindow(h);
                 SetFocus(h);
+            }
+            let caps = crate::auth::caps_lock();
+            if LAST_CAPS.with(|c| c.replace(caps)) != caps {
+                InvalidateRect(h, std::ptr::null(), 0);
             }
             let minute = crate::clock::now().minute;
             let animating = REJECTED
