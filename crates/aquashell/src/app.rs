@@ -27,8 +27,9 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
     PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG,
-    SPI_SETWORKAREA, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
-    WM_HOTKEY, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    SPI_SETDESKWALLPAPER, SPI_SETWORKAREA, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use crate::apps::WM_APP_CATALOG;
@@ -107,6 +108,7 @@ pub fn run(config_path: PathBuf) -> i32 {
     finder::create();
     register_hotkeys(&cfg);
     startmenu::apply_config(&cfg);
+    crate::wallpaper::apply_config(&cfg, true);
     ipc::start();
     unsafe {
         SetTimer(core, TIMER_CONFIG, 1000, None);
@@ -175,6 +177,7 @@ fn apply_runtime(cfg: &Config) {
     apply_taskbar(cfg);
     register_hotkeys(cfg);
     startmenu::apply_config(cfg);
+    crate::wallpaper::apply_config(cfg, false);
     wm::rescan();
     topbar::apply_config();
     dock::apply_config();
@@ -259,7 +262,7 @@ pub fn run_hotkey(action: HotkeyAction) {
         HotkeyAction::ReloadConfig => reload_config(true),
         HotkeyAction::SafeExit => request_exit(),
         HotkeyAction::Command(c) => {
-            let reply = handle_command(c);
+            let reply = handle_command(c, "");
             if let Some(err) = reply.strip_prefix("error: ") {
                 topbar::show_status(format!("{c}: {}", err.trim()));
             }
@@ -300,7 +303,7 @@ fn start_menu_state() -> &'static str {
 }
 
 /// Executes a command (IPC or `[[bind]]`) on the UI thread and builds the reply.
-fn handle_command(cmd: Command) -> String {
+fn handle_command(cmd: Command, arg: &str) -> String {
     use actions::WmAction as A;
     let window = |a: A| match window_action(a) {
         Ok(()) => ok_reply(""),
@@ -403,10 +406,33 @@ fn handle_command(cmd: Command) -> String {
             topbar::show_status("Taskbar and Start menu restored");
             ok_reply("taskbar, work area and native Start menu restored")
         }
+        Command::Wallpaper => wallpaper_command(arg),
         Command::Quit => {
             request_exit();
             ok_reply("bye")
         }
+    }
+}
+
+fn wallpaper_command(arg: &str) -> String {
+    let (sub, rest) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+    let result = match sub.to_ascii_lowercase().as_str() {
+        "" | "status" => return ok_reply(&crate::wallpaper::status()),
+        "set" | "image" if !rest.trim().is_empty() => {
+            crate::wallpaper::choose_image_path(rest).map(|_| "wallpaper image set")
+        }
+        "engine" if !rest.trim().is_empty() => {
+            crate::wallpaper::choose_engine_project(rest).map(|_| "Wallpaper Engine scene loaded")
+        }
+        "clear" => crate::wallpaper::clear().map(|_| "keeping the current Windows wallpaper"),
+        _ => Err(
+            "usage: wallpaper set <image> | engine <project.json or workshop id> | clear | status"
+                .to_string(),
+        ),
+    };
+    match result {
+        Ok(msg) => ok_reply(msg),
+        Err(e) => err_reply(&e),
     }
 }
 
@@ -471,7 +497,7 @@ unsafe extern "system" fn core_wndproc(
             for req in ipc::drain() {
                 let reply =
                     crate::safety::guard("ipc command", err_reply("internal error"), || {
-                        handle_command(req.command)
+                        handle_command(req.command, &req.arg)
                     });
                 let _ = req.reply.send(reply);
             }
@@ -485,6 +511,12 @@ unsafe extern "system" fn core_wndproc(
             dock::invalidate();
             finder::on_icons_ready();
             launcher::refresh_theme();
+            Some(0)
+        }
+        crate::wallpaper::WM_APP_WALLPAPER => {
+            // New wallpaper colors: re-tint every glass surface.
+            ui::refresh_theme();
+            ui::invalidate_all();
             Some(0)
         }
         WM_APP_CATALOG => {
@@ -502,6 +534,9 @@ unsafe extern "system" fn core_wndproc(
             if wparam == SPI_SETWORKAREA as usize {
                 // Explorer may re-show the taskbar when the work area changes.
                 SetTimer(h, TIMER_LAYOUT, 300, None);
+            }
+            if wparam == SPI_SETDESKWALLPAPER as usize {
+                crate::wallpaper::resample(&config::current());
             }
             if setting_name(lparam) == "ImmersiveColorSet" {
                 ui::refresh_theme();

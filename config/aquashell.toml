@@ -67,6 +67,31 @@ style = "standard"
 # Uniform rounded "squircle" plates behind every icon (Tahoe look).
 plates = false
 
+# ─── Wallpaper ──────────────────────────────────────────────────────────────
+# Also available from the AquaShell menu, the Control Center and the CLI:
+#   aquashellctl wallpaper set "C:\Users\me\Pictures\wallpaper.png"
+#   aquashellctl wallpaper engine "<project.json, project folder or workshop id>"
+#   aquashellctl wallpaper status | clear
+[wallpaper]
+# "windows"          keep the current Windows / Wallpaper Engine wallpaper
+# "image"            a static image (set through Windows, so it persists)
+# "wallpaper_engine" a Wallpaper Engine scene, video or web wallpaper
+mode = "windows"
+# .png, .jpg, .jpeg, .bmp or .webp. Single quotes avoid escaping backslashes:
+# image_path = 'C:\Users\me\Pictures\wallpaper.png'
+image_path = ""
+# "fill", "fit", "stretch", "center" or "span" (across all monitors).
+fit = "fill"
+# wallpaper64.exe / wallpaper32.exe. Empty = auto-detect in your Steam libraries.
+wallpaper_engine_exe = ""
+# project.json path, project folder or workshop id
+# (a folder name in steamapps\workshop\content\431960).
+wallpaper_engine_project = ""
+# Re-apply the image or scene every time AquaShell starts.
+apply_on_start = true
+# Tint the glass from the wallpaper's colors and keep text readable.
+adapt_glass = true
+
 # ─── Top bar ────────────────────────────────────────────────────────────────
 [topbar]
 enabled = true

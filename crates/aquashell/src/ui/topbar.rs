@@ -69,6 +69,8 @@ const CMD_START_MENU: u32 = 10;
 const CMD_SLEEP: u32 = 11;
 const CMD_LOCK: u32 = 12;
 const CMD_RESTART: u32 = 13;
+const CMD_WALL_IMAGE: u32 = 14;
+const CMD_WALL_ENGINE: u32 = 15;
 
 const EMPTY: RECT = RECT {
     left: 0,
@@ -781,6 +783,19 @@ fn menu_anchor(h: HWND, left: i32) -> (i32, i32, bool) {
     (pt.x, pt.y, bottom_bar)
 }
 
+/// `true` when the foreground window is the desktop / wallpaper layer.
+fn foreground_is_desktop() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return true;
+    }
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(fg, buf.as_mut_ptr(), buf.len() as i32) };
+    let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+    matches!(class.as_str(), "Progman" | "WorkerW")
+}
+
 fn show_aquashell_menu(h: HWND, left: i32) {
     let cfg = config::current();
     let mut entries = vec![
@@ -789,6 +804,8 @@ fn show_aquashell_menu(h: HWND, left: i32) {
         Entry::item(CMD_OPEN_CONFIG, "Settings\u{2026}").detail("Edit Config"),
         Entry::item(CMD_RELOAD, "Reload Config"),
         Entry::item(CMD_FINDER, "Applications Finder"),
+        Entry::item(CMD_WALL_IMAGE, "Choose Wallpaper Image\u{2026}"),
+        Entry::item(CMD_WALL_ENGINE, "Choose Wallpaper Engine Scene\u{2026}"),
         Entry::checked(CMD_TOGGLE_DOCK, "Show Dock", super::dock::is_enabled()),
         Entry::checked(
             CMD_START_MENU,
@@ -816,6 +833,8 @@ fn show_aquashell_menu(h: HWND, left: i32) {
             crate::os::shell_open(aquashell_ipc::SUPPORT_URL, None);
         }
         Some(CMD_FINDER) => super::finder::toggle(),
+        Some(CMD_WALL_IMAGE) => crate::wallpaper::pick_image(),
+        Some(CMD_WALL_ENGINE) => crate::wallpaper::pick_engine_scene(),
         Some(CMD_TOGGLE_DOCK) => super::dock::toggle(),
         Some(CMD_START_MENU) => crate::startmenu::set_active(!crate::startmenu::is_active()),
         Some(CMD_OPEN_CONFIG) => crate::app::open_config(),
@@ -990,7 +1009,9 @@ fn on_appbar(wparam: WPARAM, lparam: LPARAM) {
             }
         }
         appbar::ABN_FULLSCREENAPP => {
-            let fullscreen = lparam != 0;
+            // The desktop itself (Progman / WorkerW, where Wallpaper Engine
+            // renders) is never a fullscreen app: keep the bar and dock.
+            let fullscreen = lparam != 0 && !foreground_is_desktop();
             STATE.with(|s| s.borrow_mut().fullscreen = fullscreen);
             super::dock::set_fullscreen(fullscreen);
             if fullscreen {

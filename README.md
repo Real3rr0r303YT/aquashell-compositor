@@ -64,6 +64,13 @@ app launcher, configured from one TOML file.
 - The work area is adjusted so maximized windows don't cover the bar or the dock.
 - Always restored on quit, crash or kill, by a watchdog process and a panic handler.
 
+### Wallpaper
+
+- Pick a static image (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.webp`) or a Wallpaper Engine scene from the AquaShell menu ("Choose Wallpaper Image…", "Choose Wallpaper Engine Scene…"), from the Wallpaper tile in the Control Center, or with `aquashellctl wallpaper`.
+- Images are set through Windows (`SPI_SETDESKWALLPAPER` with `SPIF_UPDATEINIFILE | SPIF_SENDCHANGE`), so they stay after a restart, even without AquaShell. The path is saved in `[wallpaper]` and re-applied on start (`apply_on_start`).
+- Wallpaper Engine scenes are opened with Wallpaper Engine's own command line (`wallpaper64.exe -control openWallpaper -file <project.json>`). The executable is found automatically in your Steam libraries. Wallpaper Engine keeps rendering into its `WorkerW` layer behind the desktop icons; AquaShell's bar, dock and overlays sit above it without touching it, and the blur shows the live scene.
+- The glass tint follows the wallpaper's average color and gets denser when the wallpaper would hurt text contrast (`adapt_glass`). Explicit `tint_*` colors always win.
+
 ### Liquid Glass
 
 - Acrylic blur, specular edges, soft shadows and large corner radii on every AquaShell surface.
@@ -195,6 +202,25 @@ automatic. The tables below list every key with its default; the commented refer
 | --- | --- | --- |
 | `style` | `"standard"` | `"standard"`, `"clear"` (frosted), `"tinted"` (accent-colored) or `"dark"`. |
 | `plates` | `false` | Uniform rounded "squircle" plates behind every icon. |
+
+### `[wallpaper]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `mode` | `"windows"` | `"windows"` keeps the current Windows / Wallpaper Engine wallpaper, `"image"` uses `image_path`, `"wallpaper_engine"` opens `wallpaper_engine_project`. |
+| `image_path` | `""` | `.png`, `.jpg`, `.jpeg`, `.bmp` or `.webp`. Use single quotes (`'C:\Pictures\a.png'`) or double backslashes. |
+| `fit` | `"fill"` | `"fill"`, `"fit"`, `"stretch"`, `"center"` or `"span"` (across monitors). |
+| `wallpaper_engine_exe` | `""` | Path to `wallpaper64.exe` / `wallpaper32.exe`. Empty = auto-detect in Steam libraries. |
+| `wallpaper_engine_project` | `""` | A `project.json`, a project folder, or a workshop id from `steamapps\workshop\content\431960`. |
+| `apply_on_start` | `true` | Re-apply the image or scene when AquaShell starts. |
+| `adapt_glass` | `true` | Tint the glass from the wallpaper's colors and keep text readable. |
+
+```powershell
+aquashellctl wallpaper set "C:\Users\me\Pictures\wallpaper.png"
+aquashellctl wallpaper engine 2236305858
+aquashellctl wallpaper status
+aquashellctl wallpaper clear
+```
 
 ### `[topbar]`
 
@@ -403,6 +429,7 @@ aquashellctl --help | --version | --about
 | `wifi` | Show the Wi-Fi status |
 | `bluetooth` | Show the Bluetooth status |
 | `emergency-restore` | Restore taskbar, work area and Start menu now |
+| `wallpaper` | wallpaper set <image> \| engine <project.json or id> \| clear \| status |
 | `quit` | Exit AquaShell safely and restore the taskbar |
 
 Window commands act on the focused window. When typed into a terminal, that is the terminal itself, so they

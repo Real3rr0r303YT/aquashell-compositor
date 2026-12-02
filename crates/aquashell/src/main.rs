@@ -1,4 +1,4 @@
-﻿// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
+// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
 // Copyright (C) 2026 Real3rr0r303YT
 //
 // This program is free software: you can redistribute it and/or modify
@@ -36,6 +36,7 @@ mod startmenu;
 mod sys;
 mod taskbar;
 mod ui;
+mod wallpaper;
 mod wm;
 mod workarea;
 

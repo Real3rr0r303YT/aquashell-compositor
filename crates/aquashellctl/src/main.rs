@@ -63,7 +63,7 @@ fn print_about() {
     println!("Support / Buy Me a Coffee: {SUPPORT_URL}");
 }
 
-fn send(cmd: Command) -> Result<String, String> {
+fn send(cmd: Command, arg: &str) -> Result<String, String> {
     let mut attempts = 0;
     let mut pipe = loop {
         match OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
@@ -78,7 +78,12 @@ fn send(cmd: Command) -> Result<String, String> {
             Err(e) => return Err(format!("cannot connect to AquaShell: {e}")),
         }
     };
-    pipe.write_all(format!("{cmd}\n").as_bytes())
+    let line = if arg.is_empty() {
+        format!("{cmd}\n")
+    } else {
+        format!("{cmd} {arg}\n")
+    };
+    pipe.write_all(line.as_bytes())
         .map_err(|e| format!("failed to send command: {e}"))?;
     let mut reply = String::new();
     // The server closes the pipe after replying; a broken pipe at EOF is fine.
@@ -120,7 +125,13 @@ fn main() -> ExitCode {
         }
     };
 
-    match send(cmd) {
+    // Extra words (e.g. `wallpaper set "C:\\My Pictures\\x.png"`) are passed on.
+    let arg = args[1..].join(" ");
+    if arg.contains('\n') {
+        eprintln!("error: arguments must not contain line breaks");
+        return ExitCode::from(2);
+    }
+    match send(cmd, &arg) {
         Ok(reply) => {
             let mut lines = reply.lines();
             let status = lines.next().unwrap_or_default();
