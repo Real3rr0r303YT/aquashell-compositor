@@ -28,6 +28,7 @@ mod dockstate;
 mod docksys;
 pub mod finder;
 pub mod glass;
+pub mod glyphs;
 pub mod icons;
 pub mod input;
 pub mod launcher;

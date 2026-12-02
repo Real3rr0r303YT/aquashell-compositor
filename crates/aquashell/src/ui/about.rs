@@ -57,7 +57,7 @@ fn hwnd() -> HWND {
 }
 
 fn size() -> (i32, i32) {
-    (dpi(400), dpi(420))
+    (dpi(400), dpi(444))
 }
 
 pub fn show() {
@@ -162,6 +162,16 @@ fn paint(h: HWND) {
             Rgba::WHITE.alpha(0.7),
             Rgba::WHITE.alpha(0.1),
         );
+        // Glass layer: a soft highlight over the upper half of the icon.
+        c.fill_rrect_vgrad(
+            ix + 3.0,
+            iy + 3.0,
+            s - 6.0,
+            s * 0.5,
+            s * 0.21,
+            Rgba::WHITE.alpha(0.35),
+            Rgba::WHITE.alpha(0.0),
+        );
         super::topbar::draw_logo(
             c,
             ix + s / 2.0,
@@ -200,9 +210,15 @@ fn paint(h: HWND) {
         } else {
             "native"
         };
+        let dwm = if os::is_windows_11() {
+            "DWM: rounded corners, dark title bars"
+        } else {
+            "DWM: square corners (Windows 10), rounded glass regions"
+        };
         for line in [
             os::os_label(),
             format!("Appearance: {} \u{b7} Glass: {blur}", mode_name(theme.mode)),
+            dwm.to_string(),
             format!("Start menu: {start}"),
         ] {
             c.text(
