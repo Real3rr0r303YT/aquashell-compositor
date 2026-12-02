@@ -99,6 +99,13 @@ pub struct General {
     pub intercept_start_menu: bool,
     /// Also replace Ctrl+Esc (the other Start menu shortcut).
     pub intercept_ctrl_esc: bool,
+    /// UI language: "en" or "de".
+    pub language: String,
+    /// "overlay" (Explorer keeps running) or "replace_shell" (AquaShell is
+    /// this user's Windows shell, set in HKCU only).
+    pub mode: String,
+    /// The first-run setup wizard has been completed or skipped.
+    pub setup_done: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -328,6 +335,9 @@ impl Default for General {
             log_level: "info".into(),
             intercept_start_menu: false,
             intercept_ctrl_esc: true,
+            language: "en".into(),
+            mode: "overlay".into(),
+            setup_done: false,
         }
     }
 }
@@ -579,6 +589,12 @@ impl Config {
 
     /// Rejects values that would otherwise be silently misread.
     fn validate(&self) -> Result<(), String> {
+        one_of("general.language", &self.general.language, &["en", "de"])?;
+        one_of(
+            "general.mode",
+            &self.general.mode,
+            &["overlay", "replace_shell"],
+        )?;
         one_of(
             "appearance.mode",
             &self.appearance.mode,
@@ -701,6 +717,8 @@ impl Config {
 
     /// Clamps values into safe ranges so a typo can never break the desktop.
     fn sanitize(&mut self) {
+        self.general.language = self.general.language.trim().to_ascii_lowercase();
+        self.general.mode = self.general.mode.trim().to_ascii_lowercase();
         self.appearance.corner_radius = self.appearance.corner_radius.clamp(0, 40);
         self.topbar.height = self.topbar.height.clamp(20, 64);
         self.topbar.margin = self.topbar.margin.clamp(0, 60);
@@ -884,6 +902,30 @@ pub fn init(path: PathBuf) -> Rc<Config> {
         })
     });
     cfg
+}
+
+/// Writes `key = value` pairs into `[section]` of the config file (strings
+/// are quoted and escaped, `true` / `false` stay bare), validates the result
+/// and reloads. The file is left untouched when the result would be invalid.
+pub fn persist(section: &str, pairs: &[(&str, String)]) -> Result<(), String> {
+    let path = path();
+    let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    for (key, value) in pairs {
+        text = if value == "true" || value == "false" {
+            crate::ui::controlcenter::set_toml_value(&text, &[section], key, value)
+        } else {
+            crate::ui::controlcenter::set_toml_key(
+                &text,
+                &[section],
+                key,
+                &crate::wallpaper::toml_escape(value),
+            )
+        };
+    }
+    Config::parse(&text).map_err(|e| format!("config would be invalid: {e}"))?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    crate::app::reload_config(true);
+    Ok(())
 }
 
 /// The active configuration.

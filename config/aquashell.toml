@@ -14,6 +14,25 @@
 
 # ─── General ────────────────────────────────────────────────────────────────
 [general]
+# Language of menus and panels: "en" (English) or "de" (Deutsch).
+language = "en"
+
+# How AquaShell runs:
+#   "overlay"        Explorer keeps running; AquaShell hides the taskbar and
+#                    puts everything back when it exits. Recommended.
+#   "replace_shell"  AquaShell becomes this user's Windows shell from the next
+#                    sign-in. Only HKCU\Software\Microsoft\Windows NT\
+#                    CurrentVersion\Winlogon\Shell is set - never HKLM, so other
+#                    accounts are not affected. Undo any time with
+#                    `aquashell --restore-explorer` (also from Task Manager:
+#                    Ctrl+Shift+Esc > Run new task) or the Start menu entry
+#                    "Restore Windows Explorer".
+mode = "overlay"
+
+# The setup wizard (language and mode) opens while this is false.
+# Open it again any time: AquaShell menu > Setup Wizard…, `aquashell --setup`.
+setup_done = false
+
 # Hide the native Windows taskbar while AquaShell runs. It is ALWAYS
 # restored on exit, on crash and even when the process is killed.
 hide_taskbar = false

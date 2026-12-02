@@ -33,6 +33,7 @@ pub mod icons;
 pub mod input;
 pub mod launcher;
 pub mod popover;
+pub mod setup;
 pub mod topbar;
 
 use std::cell::{Cell, RefCell};

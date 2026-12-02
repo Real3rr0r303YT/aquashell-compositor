@@ -41,13 +41,15 @@
     <!-- Hero -->
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="wrap">
-        <p class="eyebrow">Version 0.3 · Windows 10 and 11 · GPLv3</p>
+        <p class="eyebrow">Version 0.4 · Windows 10 and 11 · GPLv3</p>
         <h1 id="hero-title">AquaShell Compositor</h1>
         <p class="lede">A native Rust shell layer that gives Windows 10 and 11 a macOS Tahoe&#8209;style Liquid Glass menu bar, dock and app launcher, configured from one TOML file.</p>
+        <p class="credit"><a href="https://www.tiktok.com/@3rr0r303YT" rel="noopener">Made by 3rr0r303YT on TikTok</a></p>
         <div class="actions">
-          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor">View on GitHub</a>
-          <a class="button button-secondary" href="#install">Install</a>
+          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe">Download for Windows (Installer .exe)</a>
+          <a class="button button-secondary" href="https://github.com/Real3rr0r303YT/aquashell-compositor">View on GitHub</a>
         </div>
+        <p class="download-note">Windows 10 (1903+) and 11, x64. Installs for your account only, no administrator rights. Find it afterwards by typing “AquaShell” into Windows Search. <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">All downloads</a></p>
       </div>
       <div class="wrap wrap-wide">
         <figure class="screenshot">
@@ -242,10 +244,31 @@ adapt_glass = true</code></pre>
       <div class="wrap">
         <header class="section-head">
           <p class="eyebrow">Install</p>
-          <h2 id="install-title">Build from source.</h2>
-          <p class="section-intro">You need <a href="https://rustup.rs/">Rust stable</a>. The MSVC toolchain is recommended (Visual Studio Build Tools with the “Desktop development with C++” workload).</p>
+          <h2 id="install-title">Download, run, choose.</h2>
+          <p class="section-intro">The installer puts AquaShell into <code>%LocalAppData%\Programs\AquaShell</code>, adds that folder to your user <code>PATH</code> and creates Start menu entries. No administrator rights are needed.</p>
         </header>
 
+        <ol class="steps">
+          <li>
+            <h3>Download the installer</h3>
+            <p><a href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe"><code>aquashell-setup.exe</code></a> from the <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">latest release</a>. The binaries are not code-signed yet: if SmartScreen warns you, choose <em>More info</em> → <em>Run anyway</em>.</p>
+          </li>
+          <li>
+            <h3>Start AquaShell</h3>
+            <p>Press the Windows key and type “AquaShell”. The Start menu folder also has <em>Restore Windows Explorer</em> and <em>AquaShell Setup Wizard</em>.</p>
+          </li>
+          <li>
+            <h3>Pick a language and a mode</h3>
+            <p>The first start opens a short setup. Choose English or Deutsch for menus and panels, then a mode:</p>
+            <dl class="restore-list">
+              <div><dt>Overlay (recommended)</dt><dd>Explorer keeps running. AquaShell hides the taskbar and shows the top bar, dock and Applications Finder. Quitting puts everything back.</dd></div>
+              <div><dt>Replace Windows Explorer</dt><dd>AquaShell becomes your shell from the next sign-in, for your account only (<code>HKCU</code>, never <code>HKLM</code>). Undo with <em>Restore Windows Explorer</em> or <code>aquashell --restore-explorer</code>.</dd></div>
+            </dl>
+          </li>
+        </ol>
+
+        <h3 class="subhead">Build from source</h3>
+        <p>You need <a href="https://rustup.rs/">Rust stable</a>. The MSVC toolchain is recommended (Visual Studio Build Tools with the “Desktop development with C++” workload).</p>
         <ol class="steps">
           <li>
             <h3>Clone the repository</h3>
@@ -276,6 +299,7 @@ cd aquashell-compositor</code></pre>
             <div><dt>Hotkey</dt><dd><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd></dd></div>
             <div><dt>CLI</dt><dd><code>aquashellctl emergency-restore</code></dd></div>
             <div><dt>Without a running shell</dt><dd><code>aquashell --restore-taskbar</code></dd></div>
+            <div><dt>Explorer as shell again</dt><dd>Start menu → <em>Restore Windows Explorer</em>, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> → <em>Run new task</em> → <code>aquashell --restore-explorer</code></dd></div>
             <div><dt>Native Start menu</dt><dd><code>aquashellctl start-menu-native</code></dd></div>
             <div><dt>Safe exit</dt><dd><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> or <code>aquashellctl quit</code></dd></div>
           </dl>
@@ -322,6 +346,8 @@ cd aquashell-compositor</code></pre>
               <tr><td><code>bluetooth</code></td><td>Show the Bluetooth status</td></tr>
               <tr><td><code>emergency-restore</code></td><td>Restore taskbar, work area and Start menu now</td></tr>
               <tr><td><code>wallpaper</code></td><td><code>set &lt;image&gt;</code> | <code>engine &lt;project.json or id&gt;</code> | <code>clear</code> | <code>status</code></td></tr>
+              <tr><td><code>setup</code></td><td>Open the setup wizard (language and mode)</td></tr>
+              <tr><td><code>shell</code></td><td><code>status</code> | <code>replace</code> | <code>restore-explorer</code> (per user, <code>HKCU</code> only; works without a running AquaShell)</td></tr>
               <tr><td><code>quit</code></td><td>Exit AquaShell safely and restore the taskbar</td></tr>
             </tbody>
           </table>
@@ -333,7 +359,7 @@ cd aquashell-compositor</code></pre>
   <footer class="site-footer">
     <div class="wrap footer-inner">
       <p>AquaShell Compositor is free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License v3.0</a>. © <span id="year">2026</span> Real3rr0r303YT.</p>
-      <p>Not affiliated with Apple or Microsoft.</p>
+      <p><a href="https://www.tiktok.com/@3rr0r303YT" rel="noopener">Made by 3rr0r303YT on TikTok</a>. Not affiliated with Apple or Microsoft.</p>
       <ul class="footer-links">
         <li><a href="https://github.com/Real3rr0r303YT/aquashell-compositor">Source on GitHub</a></li>
         <li><a href="https://buymeacoffee.com/3rr0r303YT" rel="noopener">Buy Me a Coffee</a></li>

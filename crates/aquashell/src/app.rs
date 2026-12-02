@@ -57,6 +57,9 @@ pub fn core_hwnd() -> HWND {
     CORE.with(|c| c.get())
 }
 
+/// Set by `aquashell --setup`: open the setup wizard after start.
+pub static FORCE_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Creates everything, runs the message loop, cleans up. Returns the exit code.
 pub fn run(config_path: PathBuf) -> i32 {
     // Shell APIs (AppsFolder, icons, ShellExecute) expect an STA thread.
@@ -109,7 +112,11 @@ pub fn run(config_path: PathBuf) -> i32 {
     register_hotkeys(&cfg);
     startmenu::apply_config(&cfg);
     crate::wallpaper::apply_config(&cfg, true);
+    crate::shellmode::startup_check(&cfg);
     ipc::start();
+    if !cfg.general.setup_done || FORCE_SETUP.load(Ordering::SeqCst) {
+        ui::setup::show();
+    }
     unsafe {
         SetTimer(core, TIMER_CONFIG, 1000, None);
         // The work area settles shortly after the taskbar/app bars change.
@@ -148,9 +155,11 @@ pub fn shutdown() {
     launcher::hide();
     finder::hide();
     about::hide();
+    ui::setup::hide();
     dock::destroy();
     topbar::destroy();
     crate::taskbar::restore();
+    crate::shellmode::on_exit();
     log::info!("goodbye");
     log::logger().flush();
 }
@@ -178,6 +187,7 @@ fn apply_runtime(cfg: &Config) {
     register_hotkeys(cfg);
     startmenu::apply_config(cfg);
     crate::wallpaper::apply_config(cfg, false);
+    crate::shellmode::sync(cfg);
     wm::rescan();
     topbar::apply_config();
     dock::apply_config();
@@ -407,6 +417,14 @@ fn handle_command(cmd: Command, arg: &str) -> String {
             ok_reply("taskbar, work area and native Start menu restored")
         }
         Command::Wallpaper => wallpaper_command(arg),
+        Command::Setup => {
+            ui::setup::show();
+            ok_reply("")
+        }
+        Command::Shell => match crate::shellmode::command(arg) {
+            Ok(msg) => ok_reply(&msg),
+            Err(e) => err_reply(&e),
+        },
         Command::Quit => {
             request_exit();
             ok_reply("bye")

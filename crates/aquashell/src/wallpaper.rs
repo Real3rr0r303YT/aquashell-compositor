@@ -548,17 +548,7 @@ fn apply_now(cfg: &Config) -> Result<(), String> {
 /// Writes `[wallpaper]` keys into the config file and reloads it (which
 /// applies the change).
 pub fn persist(pairs: &[(&str, String)]) -> Result<(), String> {
-    let path = config::path();
-    let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    for (key, value) in pairs {
-        text =
-            crate::ui::controlcenter::set_toml_key(&text, &["wallpaper"], key, &toml_escape(value));
-    }
-    // Validate before writing, so a bad path never breaks the config.
-    config::Config::parse(&text).map_err(|e| format!("config would be invalid: {e}"))?;
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
-    crate::app::reload_config(true);
-    Ok(())
+    config::persist("wallpaper", pairs)
 }
 
 /// Uses `path` as wallpaper image (CLI, menu).

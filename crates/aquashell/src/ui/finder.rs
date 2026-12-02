@@ -889,7 +889,7 @@ fn paint(h: HWND) {
                 sh,
                 &search_font,
                 &theme,
-                "Search",
+                &crate::i18n::tr("Search"),
                 st.caret_on,
             );
 
@@ -900,7 +900,7 @@ fn paint(h: HWND) {
                     "No results"
                 };
                 c.text(
-                    msg,
+                    &crate::i18n::tr(msg),
                     0,
                     g.header,
                     c.w,

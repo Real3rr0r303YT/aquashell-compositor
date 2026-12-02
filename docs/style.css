@@ -230,6 +230,11 @@ kbd {
   line-height: 1.45;
 }
 
+.credit { margin-top: 14px; font-size: 14px; }
+.credit a { color: var(--text-2); }
+.credit a:hover { color: var(--link); }
+.download-note { max-width: 40em; margin: 14px auto 0; color: var(--text-2); font-size: 13px; line-height: 1.5; }
+
 .screenshot { margin: 64px 0 0; }
 .screenshot img {
   display: block;
