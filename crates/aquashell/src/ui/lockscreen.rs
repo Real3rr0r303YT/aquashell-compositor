@@ -250,6 +250,10 @@ pub fn show() {
     super::confirm::hide();
     super::settings::hide();
     super::setup::hide();
+    // Nothing of the desktop shows while locked: the dock and the top bar
+    // are topmost windows too, so they step aside until unlocked.
+    super::topbar::hide_for_lock();
+    super::dock::hide_for_lock();
     let h = hwnd();
     let (x, y, w, hh) = unsafe {
         (
@@ -279,6 +283,8 @@ fn unlock() {
         }
     }
     BACKGROUND.with(|b| *b.borrow_mut() = None);
+    super::topbar::reposition();
+    super::dock::reposition();
     log::info!("lock screen unlocked");
 }
 
@@ -747,6 +753,19 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             Some(0)
         }
         WM_TIMER if wparam == TIMER_TICK => {
+            // Stay above every other topmost window (the dock and top bar
+            // are created after the login screen at sign-in).
+            SetWindowPos(
+                h,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                    | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            );
             // Keep the keyboard: nothing else should take focus while locked.
             if GetForegroundWindow() != h {
                 SetForegroundWindow(h);

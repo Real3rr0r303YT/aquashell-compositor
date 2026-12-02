@@ -26,7 +26,7 @@ use crate::i18n::pick;
 /// Applies `mode` to the per-user `Shell` value. Returns a status message.
 pub fn apply(mode: &str) -> Result<String, String> {
     if mode == "replace_shell" {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = shell_exe()?;
         shell::set_shell(&exe)?;
         log::info!("per-user shell set to {}", exe.display());
         Ok(pick(
@@ -47,6 +47,17 @@ pub fn apply(mode: &str) -> Result<String, String> {
     }
 }
 
+/// The executable registered as the shell: the installed copy under
+/// `%LocalAppData%\Programs\AquaShell` when there is one, so a build in a
+/// `target` folder never becomes the shell.
+fn shell_exe() -> Result<std::path::PathBuf, String> {
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(shell::preferred_shell_exe(
+        &current,
+        shell::installed_exe().as_deref(),
+    ))
+}
+
 thread_local! {
     static LAST_MODE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
@@ -60,6 +71,26 @@ pub fn startup_check(cfg: &Config) {
         if let Err(e) = apply("overlay") {
             log::warn!("shell mode: {e}");
         }
+    } else if cfg.general.mode == "replace_shell" {
+        repair_shell_value();
+    }
+}
+
+/// Points an AquaShell `Shell` value that names a missing or temporary
+/// executable at the installed one, so the next sign-in starts AquaShell.
+fn repair_shell_value() {
+    let Some(value) = shell::current_shell().filter(|v| shell::is_aquashell(v)) else {
+        return;
+    };
+    let Ok(exe) = shell_exe() else { return };
+    let wanted = shell::shell_value(&exe);
+    if value.eq_ignore_ascii_case(&wanted) {
+        log::info!("per-user shell: {value}");
+        return;
+    }
+    match shell::set_shell(&exe) {
+        Ok(()) => log::info!("per-user shell repaired: {value} -> {wanted}"),
+        Err(e) => log::warn!("per-user shell: {e}"),
     }
 }
 
@@ -105,6 +136,9 @@ pub fn command(arg: &str) -> Result<String, String> {
             ))
         }
         "restore-explorer" | "restore" | "overlay" => {
+            // Release the shell window, or the new Explorer would only
+            // open a folder window instead of becoming the shell.
+            crate::ui::desktop::destroy();
             let lines = shell::restore_explorer()?;
             config::persist("general", &[("mode", "overlay".into())])?;
             Ok(lines.join("\n"))

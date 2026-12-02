@@ -944,7 +944,7 @@ fn render(st: &mut State) {
     let Some(g) = st.geo.clone() else {
         return;
     };
-    if h.is_null() || !st.enabled || st.fullscreen {
+    if h.is_null() || !st.enabled || st.fullscreen || super::lockscreen::is_visible() {
         return;
     }
     let theme = super::theme();
@@ -1526,6 +1526,9 @@ pub fn apply_config() {
 }
 
 fn show(st: &mut State) {
+    if super::lockscreen::is_visible() {
+        return;
+    }
     unsafe { ShowWindow(hwnd(), SW_SHOWNOACTIVATE) };
     place(st);
 }
@@ -1576,6 +1579,17 @@ pub fn schedule_refresh() {
 pub fn invalidate() {
     if !hwnd().is_null() {
         kick();
+    }
+}
+
+/// Hides the dock while the lock screen is shown; `reposition` brings it
+/// back after unlocking.
+pub fn hide_for_lock() {
+    unsafe {
+        ShowWindow(hwnd(), SW_HIDE);
+        if !glass_hwnd().is_null() {
+            ShowWindow(glass_hwnd(), SW_HIDE);
+        }
     }
 }
 
@@ -1710,7 +1724,17 @@ fn windows_of(item: &Item) -> Vec<isize> {
 
 fn launch(id: &str, item: &Item) {
     log::info!("launching {} ({})", item.name, item.launch);
-    if os::shell_open(&item.launch, item.args.as_deref()) {
+    let started = match crate::launch::open(&item.launch, item.args.as_deref()) {
+        Ok(how) => {
+            log::info!("{how}");
+            true
+        }
+        Err(e) => {
+            log::warn!("{e}");
+            false
+        }
+    };
+    if started {
         with_state(|st| {
             if let Some(s) = st.slots.iter_mut().find(|s| s.id == id) {
                 s.bounce = Some(Instant::now());

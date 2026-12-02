@@ -100,6 +100,8 @@ pub enum Command {
     Lock,
     /// Ask to `restart`, `shutdown` or `logout` (with confirmation).
     Power,
+    /// Start an app, shortcut, AppUserModelID, file or URL.
+    Open,
     Quit,
 }
 
@@ -171,6 +173,10 @@ impl Command {
             "power restart | shutdown | logout (asks first, 60 s countdown)",
         ),
         (
+            Command::Open,
+            "open <.exe | .lnk | AppUserModelID | file | URL> (works without Explorer)",
+        ),
+        (
             Command::Quit,
             "Exit AquaShell safely and restore the taskbar",
         ),
@@ -209,6 +215,7 @@ impl Command {
             Command::Settings => "settings",
             Command::Lock => "lock",
             Command::Power => "power",
+            Command::Open => "open",
             Command::Quit => "quit",
         }
     }

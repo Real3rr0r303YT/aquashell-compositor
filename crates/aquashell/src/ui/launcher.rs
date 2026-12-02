@@ -301,7 +301,7 @@ fn run(c: Candidate) {
             }
         }
         Kind::Open(target) => {
-            if !os::shell_open(&target, None) {
+            if crate::launch::open(&target, None).is_err() {
                 super::topbar::show_status(format!("Could not open {target}"));
             }
         }

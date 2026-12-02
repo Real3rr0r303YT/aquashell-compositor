@@ -106,8 +106,14 @@ pub struct General {
     pub mode: String,
     /// The first-run setup wizard has been completed or skipped.
     pub setup_done: bool,
-    /// Show the AquaShell lock screen when AquaShell starts as the shell.
-    pub lock_on_start: bool,
+    /// Show the AquaShell login screen first when AquaShell starts as the
+    /// shell at sign-in (`mode = "replace_shell"`).
+    pub show_login_screen_on_boot: bool,
+    /// Replaced by `show_login_screen_on_boot` in 0.6 and ignored: the 0.5
+    /// config template always wrote `false` here.
+    #[serde(rename = "lock_on_start")]
+    #[allow(dead_code)]
+    pub legacy_lock_on_start: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -345,7 +351,8 @@ impl Default for General {
             language: "en".into(),
             mode: "overlay".into(),
             setup_done: false,
-            lock_on_start: false,
+            show_login_screen_on_boot: true,
+            legacy_lock_on_start: None,
         }
     }
 }
