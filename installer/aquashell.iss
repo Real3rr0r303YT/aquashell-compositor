@@ -27,7 +27,7 @@
 ; per-user HKCU Winlogon Shell value before any file is deleted.
 ;
 ; Build (from the repository root, after `cargo build --release`):
-;   ISCC.exe /DAppVersion=0.8.0 installer\aquashell.iss
+;   ISCC.exe /DAppVersion=0.9.0 installer\aquashell.iss
 ; Output: dist\aquashell-setup.exe
 
 #ifndef AppVersion

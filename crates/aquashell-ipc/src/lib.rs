@@ -104,6 +104,8 @@ pub enum Command {
     Open,
     /// Game Mode: `on`, `off`, `toggle`, `status`.
     Gaming,
+    /// The AquaShell PIN: `status`, `clear`.
+    LockPin,
     Quit,
 }
 
@@ -183,6 +185,10 @@ impl Command {
             "gaming on | off | toggle | status (Game Mode)",
         ),
         (
+            Command::LockPin,
+            "lock-pin status | clear (the AquaShell lock screen PIN)",
+        ),
+        (
             Command::Quit,
             "Exit AquaShell safely and restore the taskbar",
         ),
@@ -223,6 +229,7 @@ impl Command {
             Command::Power => "power",
             Command::Open => "open",
             Command::Gaming => "gaming",
+            Command::LockPin => "lock-pin",
             Command::Quit => "quit",
         }
     }

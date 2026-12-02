@@ -8,14 +8,16 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**[Download v0.8.0 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
+**[Download v0.9.0 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
 [Changelog](CHANGELOG.md) · [Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
 
 [Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT) · [Buy Me a Coffee](https://buymeacoffee.com/3rr0r303YT)
 
 ![AquaShell on Windows 11: the glass menu bar, the dock with AquaShell's squircle icons and the AquaShell Settings window](docs/assets/aquashell-desktop.png)
 
-![Left: the Applications Finder, a paged grid of every installed app. Right: the AquaShell lock screen with clock, avatar, password field, the PIN or Windows Hello button and power buttons](docs/assets/aquashell-finder-lockscreen.png)
+![Left: the AquaShell lock screen with clock, avatar, password field and the Sign in with Windows Hello and Use Windows Lock Screen buttons. Right: AquaShell Settings, Lock Screen page with the unlock mode and the AquaShell PIN](docs/assets/aquashell-lockscreen-hello.png)
+
+![Left: the Applications Finder, a paged grid of every installed app. Right: the AquaShell lock screen of v0.8](docs/assets/aquashell-finder-lockscreen.png)
 
 ![The Control Center with the Game Mode tile switched on, and the Game Mode On pill at the top of the screen](docs/assets/aquashell-gamemode.png)
 
@@ -85,7 +87,9 @@ app launcher, configured from one TOML file.
 - *AquaShell Settings…* in the AquaShell menu (or `aquashellctl settings`, `aquashell --settings`) opens a
   System Settings style window. Every change is written to `aquashell.toml` and applied at once.
 - **General:** language, mode (overlay or replace Explorer), start at sign-in (per-user `Run` key), hide the
-  taskbar, lock screen on start, Setup Wizard, and the creator and support links.
+  taskbar, login screen at sign-in, Setup Wizard, and the creator and support links.
+- **Lock Screen:** unlock mode (*Hello & Password*, *Auto / PIN*, *PIN / Click*), open Windows Hello
+  automatically, ask for the password at sign-in and when locked, *Set PIN…* / *Change PIN…* and *Remove PIN*.
 - **Appearance & Wallpaper:** Auto / Light / Dark / Clear, glass blur, reduced transparency, icon style
   (Standard / Clear / Tinted / Dark), AquaShell icons, squircle plates, *Choose Image…* and *Wallpaper Engine
   Scene…*.
@@ -103,6 +107,13 @@ app launcher, configured from one TOML file.
   dock, the top bar and the desktop. The dock and the top bar stay hidden until it is unlocked. Windows has
   already checked your password, PIN or Windows Hello at that point, so a click or Enter unlocks it; set
   `require_password_on_boot = true` to ask for the password there too.
+- **Unlock modes** (`[lockscreen] unlock_mode`, or *Settings → Lock Screen*):
+
+  | Mode | At sign-in | When locked later |
+  | --- | --- | --- |
+  | `windows_hello_and_password` (default) | Click, or the Windows password with `require_password_on_boot = true` | Windows password or Windows Hello (`require_password_on_lock`) |
+  | `auto_or_pin` | Click | AquaShell PIN; the Windows password while no PIN is set |
+  | `pin_or_click` | AquaShell PIN; click while no PIN is set | AquaShell PIN; click while no PIN is set |
 - **Password check:** on a worker thread with `LogonUserW`, in up to two forms so a typo costs at most two
   attempts against the account lockout policy: the local account name on this PC, then, after "wrong user name
   or password", the Microsoft account (`MicrosoftAccount\name@example.com`) or the work account's user
@@ -110,10 +121,21 @@ app launcher, configured from one TOML file.
   as an unlock and as a network logon. The Win32 error codes are logged, the password never is, and it is
   wiped from memory after every attempt. Enter, Ctrl+Enter and pasted line breaks never become part of the
   password, and a hint shows while Caps Lock is on.
-- **PIN and Windows Hello:** a PIN, face or fingerprint cannot be checked by an app. The *Use PIN or Windows
-  Hello* button locks Windows (`LockWorkStation`); after you unlock Windows with your PIN or Hello, the AquaShell
-  lock screen unlocks too (`WTS_SESSION_UNLOCK`). On PCs that only allow Windows Hello sign-in for Microsoft
-  accounts the button is highlighted.
+- **Sign in with Windows Hello:** opens the native Windows security dialog for your account
+  (`CredUIPromptForWindowsCredentialsW`), with the sign-in options Windows offers for it: PIN, fingerprint, face
+  or password. The credential it returns is checked by the Local Security Authority (`LsaLogonUser`), and the
+  logon must belong to the signed-in user; a password credential falls back to the `LogonUserW` check above.
+  While the dialog is open the lock screen stops pulling itself to the front. With
+  `hello_auto_prompt = true` the dialog opens as soon as the lock screen appears. On PCs that only allow Windows
+  Hello sign-in for Microsoft accounts the button is highlighted.
+- **Use Windows Lock Screen:** locks Windows (`LockWorkStation`). After you unlock Windows with your PIN,
+  Hello or password, you are back on your desktop: the AquaShell lock screen unlocks too
+  (`WTS_SESSION_UNLOCK`). Use it whenever Windows Hello in the dialog does not work on your PC.
+- **AquaShell PIN:** an optional passcode of 4 to 32 characters that only unlocks the AquaShell screen and is
+  separate from your Windows PIN. *Settings → Lock Screen → Set PIN…* asks for it twice on the lock screen.
+  Only a salted PBKDF2-HMAC-SHA256 hash (200,000 iterations, `BCryptDeriveKeyPBKDF2`) is stored in
+  `[lockscreen] pin_hash`. After 5 wrong PINs the lock screen waits 30 seconds; Windows Hello and the Windows
+  lock screen stay available. `aquashellctl lock-pin clear` removes the PIN.
 - It is a privacy screen in front of your desktop, not a replacement for the Windows lock: Ctrl+Alt+Del still
   reaches Windows, and *Lock Screen* / Win+L keep using the real Windows lock.
 
@@ -202,8 +224,8 @@ AquaShell is written in Rust against the Win32 API. There is no Electron and no 
 
 | | |
 | --- | --- |
-| `aquashell.exe` | ≈ 2.3 MB (v0.8 release build) |
-| `aquashellctl.exe` | ≈ 0.4 MB (v0.8 release build) |
+| `aquashell.exe` | ≈ 2.3 MB (v0.9 release build) |
+| `aquashellctl.exe` | ≈ 0.4 MB (v0.9 release build) |
 | Memory | ≈ 63 MB working set (≈ 28 MB private) with the Applications Finder open, plus a ≈ 9 MB watchdog process (measured with v0.3 on Windows 11, 1920×1080) |
 
 ## Requirements
@@ -311,11 +333,21 @@ automatic. The tables below list every key with its default; the commented refer
 | `show_login_screen_on_boot` | `true` | With `mode = "replace_shell"`: show the login screen first when AquaShell starts at sign-in. Replaces `lock_on_start` from 0.5, which is now ignored. |
 | `require_password_on_boot` | `false` | Ask for the password on that login screen. By default a click or Enter unlocks it, because Windows has just signed you in. |
 | `require_password_on_lock` | `true` | Ask for the password when the lock screen is opened later (`aquashellctl lock`, `aquashell --lock`). With `false` a click unlocks it. |
+
+`require_password_on_boot` and `require_password_on_lock` apply to `unlock_mode = "windows_hello_and_password"`.
 | `hide_taskbar` | `false` | Hide the native taskbar while AquaShell runs. Always restored on exit, crash or kill. |
 | `intercept_start_menu` | `false` | A lone press of the Windows key opens the Applications Finder instead of Start. |
 | `intercept_ctrl_esc` | `true` | Also replace Ctrl+Esc (the other Start menu shortcut). |
 | `show_support_link` | `true` | Show "Support on Buy Me a Coffee" in the AquaShell menu and About card. |
 | `log_level` | `"info"` | `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`. |
+
+### `[lockscreen]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `unlock_mode` | `"windows_hello_and_password"` | `"windows_hello_and_password"`, `"auto_or_pin"` or `"pin_or_click"`; see [Lock screen](#lock-screen). |
+| `hello_auto_prompt` | `false` | Open the Windows Hello dialog as soon as the lock screen appears. |
+| `pin_hash` | `""` | The AquaShell PIN as a salted hash (`pbkdf2-sha256$iterations$salt$hash`). Set it in *Settings → Lock Screen*; never write a PIN here. |
 
 ### `[gaming]`
 
@@ -587,6 +619,7 @@ aquashellctl --help | --version | --about
 | `power` | power restart \| shutdown \| logout (asks first, 60 s countdown) |
 | `open` | open *program, shortcut, AppUserModelID, file or URL*: starts it through AquaShell's launch pipeline, also without Explorer |
 | `gaming` | gaming on \| off \| toggle \| status: switch Game Mode or show its state |
+| `lock-pin` | lock-pin status \| clear: show whether an AquaShell PIN is set, or remove it |
 | `quit` | Exit AquaShell safely and restore the taskbar |
 
 Window commands act on the focused window. When typed into a terminal, that is the terminal itself, so they

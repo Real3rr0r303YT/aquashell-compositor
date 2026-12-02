@@ -41,12 +41,12 @@
     <!-- Hero -->
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="wrap">
-        <p class="eyebrow">Version 0.8 · Windows 10 and 11 · GPLv3</p>
+        <p class="eyebrow">Version 0.9 · Windows 10 and 11 · GPLv3</p>
         <h1 id="hero-title">AquaShell Compositor</h1>
         <p class="lede">A native Rust shell layer that gives Windows 10 and 11 a macOS Tahoe&#8209;style Liquid Glass menu bar, dock and app launcher, configured from one TOML file.</p>
         <p class="credit"><a href="https://www.tiktok.com/@3rr0r303YT" rel="noopener">Made by 3rr0r303YT on TikTok</a></p>
         <div class="actions">
-          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.8.0 for Windows (Installer .exe)</a>
+          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.9.0 for Windows (Installer .exe)</a>
           <a class="button button-secondary" href="https://github.com/Real3rr0r303YT/aquashell-compositor">View on GitHub</a>
         </div>
         <p class="download-note">Windows 10 (1903+) and 11, x64. Installs for your account only, no administrator rights. Find it afterwards by typing “AquaShell” into Windows Search. <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe">Direct link to aquashell-setup.exe</a> · <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/blob/main/CHANGELOG.md">What's new</a></p>
@@ -111,20 +111,29 @@
 
         <figure class="screenshot screenshot-inline">
           <img src="assets/aquashell-finder-lockscreen.png" width="1940" height="540" loading="lazy" decoding="async"
-               alt="Left: the Applications Finder, a paged grid of installed apps with a search field. Right: the AquaShell lock screen with date, a large clock, the account avatar, a password field, the PIN or Windows Hello button and Sleep, Restart and Shut Down buttons.">
+               alt="Left: the Applications Finder, a paged grid of installed apps with a search field. Right: the AquaShell lock screen of version 0.8 with date, a large clock, the account avatar, a password field and Sleep, Restart and Shut Down buttons.">
           <figcaption>The Applications Finder and the lock screen.</figcaption>
         </figure>
 
         <article class="feature" id="settings" aria-labelledby="f-settings">
           <div class="feature-text">
             <h3 id="f-settings">Settings &amp; lock screen</h3>
-            <p>AquaShell Settings changes everything without opening a text file: General, Appearance &amp; Wallpaper, Dock &amp; Top Bar, and Gaming. Every switch and slider is saved to <code>aquashell.toml</code> and applied at once. The lock screen puts the blurred wallpaper, a large clock and a password field in front of the desktop.</p>
+            <p>AquaShell Settings changes everything without opening a text file: General, Appearance &amp; Wallpaper, Dock &amp; Top Bar, Lock Screen and Gaming. Every switch and slider is saved to <code>aquashell.toml</code> and applied at once. The lock screen puts the blurred wallpaper, a large clock and a password field in front of the desktop.</p>
           </div>
           <ul class="specs">
             <li><strong>Settings</strong> Language, mode, start at sign-in, appearance, glass blur, icon style, wallpaper, dock position, size, magnification, spacing, radius, top bar modules, Reset to Defaults and Open TOML.</li>
-            <li><strong>Lock screen</strong> <code>aquashell --lock</code>. In shell mode it is the first thing you see after signing in, before the dock and the desktop; a click unlocks it, since Windows has just signed you in (<code>require_password_on_boot</code> asks for the password). The password is checked with <code>LogonUserW</code> for the local account and then the Microsoft account, at most two attempts per try. <em>Use PIN or Windows Hello</em> locks Windows, and unlocking Windows unlocks AquaShell too. A hint shows while Caps Lock is on.</li>
+            <li><strong>Lock screen</strong> <code>aquashell --lock</code>. In shell mode it is the first thing you see after signing in, before the dock and the desktop; a click unlocks it, since Windows has just signed you in (<code>require_password_on_boot</code> asks for the password). The password is checked with <code>LogonUserW</code> for the local account and then the Microsoft account, at most two attempts per try. A hint shows while Caps Lock is on.</li>
+            <li><strong>Windows Hello</strong> <em>Sign in with Windows Hello</em> opens the native Windows security dialog (<code>CredUIPromptForWindowsCredentialsW</code>) with your PIN, fingerprint, face or password. The Local Security Authority checks the result (<code>LsaLogonUser</code>), and it must belong to the signed-in account. <code>hello_auto_prompt = true</code> opens it as soon as the screen appears.</li>
+            <li><strong>Windows lock screen</strong> <em>Use Windows Lock Screen</em> locks Windows (<code>LockWorkStation</code>). Unlock Windows and you are back on your desktop.</li>
+            <li><strong>Unlock modes</strong> <code>[lockscreen] unlock_mode</code>: <code>windows_hello_and_password</code> (default), <code>auto_or_pin</code> (one click at sign-in, the AquaShell PIN later) or <code>pin_or_click</code>. The optional AquaShell PIN is stored only as a salted PBKDF2-SHA256 hash; 5 wrong PINs pause it for 30 seconds.</li>
           </ul>
         </article>
+
+        <figure class="screenshot screenshot-inline screenshot-wide">
+          <img src="assets/aquashell-lockscreen-hello.png" width="2104" height="700" loading="lazy" decoding="async"
+               alt="Left: the AquaShell lock screen with clock, avatar, password field and the Sign in with Windows Hello and Use Windows Lock Screen buttons. Right: AquaShell Settings on the Lock Screen page with the unlock mode, Windows Hello and password switches and the AquaShell PIN.">
+          <figcaption>Sign in with Windows Hello, Use Windows Lock Screen, and <em>Settings → Lock Screen</em>.</figcaption>
+        </figure>
 
         <article class="feature" id="gaming" aria-labelledby="f-gaming">
           <div class="feature-text">
@@ -204,6 +213,12 @@ icon_size = 48
 # Hover magnification and its zoom factor (1.0 .. 2.5).
 magnification = true
 magnification_scale = 1.6
+
+[lockscreen]
+# "windows_hello_and_password", "auto_or_pin" or "pin_or_click".
+unlock_mode = "windows_hello_and_password"
+# Open the Windows Hello dialog as soon as the lock screen appears.
+hello_auto_prompt = false
 
 [gaming]
 # Game Mode for fullscreen games: hide the bars, raise the game's priority,
@@ -398,6 +413,7 @@ cd aquashell-compositor</code></pre>
               <tr><td><code>power</code></td><td><code>restart</code> | <code>shutdown</code> | <code>logout</code>, after a confirmation with a 60-second countdown</td></tr>
               <tr><td><code>open</code></td><td>Start a program, shortcut, AppUserModelID, file or URL, also without Explorer</td></tr>
               <tr><td><code>gaming</code></td><td><code>on</code> | <code>off</code> | <code>toggle</code> | <code>status</code>: Game Mode</td></tr>
+              <tr><td><code>lock-pin</code></td><td><code>status</code> | <code>clear</code>: the AquaShell lock screen PIN</td></tr>
               <tr><td><code>quit</code></td><td>Exit AquaShell safely and restore the taskbar</td></tr>
             </tbody>
           </table>

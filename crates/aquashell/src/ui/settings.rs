@@ -42,13 +42,15 @@ enum Section {
     General,
     Appearance,
     DockTopBar,
+    LockScreen,
     Gaming,
 }
 
-const SECTIONS: [Section; 4] = [
+const SECTIONS: [Section; 5] = [
     Section::General,
     Section::Appearance,
     Section::DockTopBar,
+    Section::LockScreen,
     Section::Gaming,
 ];
 
@@ -58,6 +60,7 @@ impl Section {
             Section::General => pick("General", "Allgemein"),
             Section::Appearance => pick("Appearance & Wallpaper", "Darstellung & Hintergrund"),
             Section::DockTopBar => pick("Dock & Top Bar", "Dock & Menüleiste"),
+            Section::LockScreen => pick("Lock Screen", "Sperrbildschirm"),
             Section::Gaming => pick("Gaming", "Gaming"),
         }
     }
@@ -75,6 +78,8 @@ enum Action {
     OpenToml,
     GameModeOn,
     GameModeOff,
+    SetPin,
+    RemovePin,
 }
 
 /// Where a control stores its value.
@@ -174,26 +179,6 @@ fn rows(section: Section, cfg: &Config) -> Vec<Row> {
                 Toggle(
                     Key("general", "show_login_screen_on_boot"),
                     cfg.general.show_login_screen_on_boot,
-                ),
-            ),
-            Item(
-                pick(
-                    "Ask for the password at sign-in",
-                    "Bei der Anmeldung nach dem Passwort fragen",
-                ),
-                Toggle(
-                    Key("general", "require_password_on_boot"),
-                    cfg.general.require_password_on_boot,
-                ),
-            ),
-            Item(
-                pick(
-                    "Ask for the password on the lock screen",
-                    "Auf dem Sperrbildschirm nach dem Passwort fragen",
-                ),
-                Toggle(
-                    Key("general", "require_password_on_lock"),
-                    cfg.general.require_password_on_lock,
                 ),
             ),
             Item(
@@ -377,6 +362,85 @@ fn rows(section: Section, cfg: &Config) -> Vec<Row> {
                 ]),
             ),
         ],
+        Section::LockScreen => {
+            let pin_set = crate::passcode::is_set(&cfg.lockscreen.pin_hash);
+            let mut pin_buttons = vec![(
+                Action::SetPin,
+                if pin_set {
+                    pick("Change PIN\u{2026}", "PIN ändern\u{2026}")
+                } else {
+                    pick("Set PIN\u{2026}", "PIN festlegen\u{2026}")
+                },
+            )];
+            if pin_set {
+                pin_buttons.push((Action::RemovePin, pick("Remove PIN", "PIN entfernen")));
+            }
+            vec![
+                Heading(pick("Unlocking", "Entsperren")),
+                Item(
+                    pick("Unlock with", "Entsperren mit"),
+                    Segments(
+                        Key("lockscreen", "unlock_mode"),
+                        vec![
+                            (
+                                pick("Hello & Password", "Hello & Passwort"),
+                                "windows_hello_and_password",
+                            ),
+                            ("Auto / PIN", "auto_or_pin"),
+                            (pick("PIN / Click", "PIN / Klick"), "pin_or_click"),
+                        ],
+                        cfg.lockscreen.unlock_mode.clone(),
+                    ),
+                ),
+                Note(pick(
+                    "Hello & Password: the Windows password or Windows Hello. Auto / PIN: one click at sign-in, the AquaShell PIN on later locks. PIN / Click: the AquaShell PIN, or one click while no PIN is set. Use Windows Lock Screen is always available.",
+                    "Hello & Passwort: Windows-Passwort oder Windows Hello. Auto / PIN: ein Klick bei der Anmeldung, danach die AquaShell-PIN. PIN / Klick: die AquaShell-PIN oder ein Klick, solange keine PIN gesetzt ist. Der Windows-Sperrbildschirm ist immer verfügbar.",
+                )),
+                Item(
+                    pick(
+                        "Open Windows Hello automatically",
+                        "Windows Hello automatisch öffnen",
+                    ),
+                    Toggle(
+                        Key("lockscreen", "hello_auto_prompt"),
+                        cfg.lockscreen.hello_auto_prompt,
+                    ),
+                ),
+                Item(
+                    pick(
+                        "Ask for the password at sign-in",
+                        "Bei der Anmeldung nach dem Passwort fragen",
+                    ),
+                    Toggle(
+                        Key("general", "require_password_on_boot"),
+                        cfg.general.require_password_on_boot,
+                    ),
+                ),
+                Item(
+                    pick(
+                        "Ask for the password when locked",
+                        "Beim Sperren nach dem Passwort fragen",
+                    ),
+                    Toggle(
+                        Key("general", "require_password_on_lock"),
+                        cfg.general.require_password_on_lock,
+                    ),
+                ),
+                Heading(pick("AquaShell PIN", "AquaShell-PIN")),
+                Item(
+                    if pin_set {
+                        pick("A PIN is set", "Eine PIN ist festgelegt")
+                    } else {
+                        pick("No PIN set", "Keine PIN festgelegt")
+                    },
+                    Buttons(pin_buttons),
+                ),
+                Note(pick(
+                    "The AquaShell PIN only unlocks the AquaShell screen and is separate from your Windows PIN. It is stored as a salted hash; after 5 wrong entries the lock screen waits 30 seconds.",
+                    "Die AquaShell-PIN entsperrt nur den AquaShell-Bildschirm und ist unabhängig von deiner Windows-PIN. Sie wird als gesalzener Hash gespeichert; nach 5 Fehleingaben wartet der Sperrbildschirm 30 Sekunden.",
+                )),
+            ]
+        }
         Section::Gaming => vec![
             Heading(pick("Game Mode", "Spielmodus")),
             Item(
@@ -945,6 +1009,17 @@ fn click(hit: Hit) {
             Action::OpenToml => crate::app::open_config(),
             Action::GameModeOn | Action::GameModeOff => {
                 crate::gaming::switch(Some(action == Action::GameModeOn));
+                redraw();
+            }
+            Action::SetPin => {
+                hide();
+                super::lockscreen::choose_pin();
+            }
+            Action::RemovePin => {
+                report(config::persist(
+                    "lockscreen",
+                    &[("pin_hash", String::new())],
+                ));
                 redraw();
             }
         },

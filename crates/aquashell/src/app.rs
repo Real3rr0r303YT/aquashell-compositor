@@ -501,6 +501,10 @@ fn handle_command(cmd: Command, arg: &str) -> String {
             Ok(msg) => ok_reply(&msg),
             Err(e) => err_reply(&e),
         },
+        Command::LockPin => match ui::lockscreen::pin_command(arg) {
+            Ok(msg) => ok_reply(&msg),
+            Err(e) => err_reply(&e),
+        },
         Command::Lock => {
             ui::lockscreen::show();
             ok_reply("")
