@@ -19,9 +19,12 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 [dependencies.windows-sys]
 version = "0.59"
 features = [
+    "Win32_Devices_Bluetooth",
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_WiFi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
@@ -34,6 +37,7 @@ features = [
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
+    "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
@@ -43,4 +47,20 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
+]
+
+# COM / WinRT interfaces used by the system status services (Core Audio,
+# WMI brightness, Windows.Devices.Radios). Only the needed features.
+[dependencies.windows]
+version = "0.58"
+features = [
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
 ]
