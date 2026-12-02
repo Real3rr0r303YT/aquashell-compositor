@@ -76,6 +76,8 @@ pub enum Command {
     Bluetooth,
     /// Restore taskbar, work area and Start menu, keep AquaShell running.
     EmergencyRestore,
+    /// Wallpaper: `set <image>`, `engine <project>`, `clear`, `status`.
+    Wallpaper,
     Quit,
 }
 
@@ -132,6 +134,10 @@ impl Command {
             "Restore taskbar, work area and Start menu now",
         ),
         (
+            Command::Wallpaper,
+            "wallpaper set <image> | engine <project.json or id> | clear | status",
+        ),
+        (
             Command::Quit,
             "Exit AquaShell safely and restore the taskbar",
         ),
@@ -164,6 +170,7 @@ impl Command {
             Command::Wifi => "wifi",
             Command::Bluetooth => "bluetooth",
             Command::EmergencyRestore => "emergency-restore",
+            Command::Wallpaper => "wallpaper",
             Command::Quit => "quit",
         }
     }

@@ -47,6 +47,8 @@ const ERROR_PIPE_CONNECTED: u32 = 535;
 
 pub struct Request {
     pub command: Command,
+    /// Everything after the command word (e.g. `set C:\\x.png`).
+    pub arg: String,
     pub reply: Sender<String>,
 }
 
@@ -170,13 +172,20 @@ fn serve(pipe: HANDLE) {
         write_all(pipe, &err_reply("invalid request"));
         return;
     };
-    let reply = match line.parse::<Command>() {
+    let line = line.trim();
+    let (word, arg) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let arg = arg.trim().to_string();
+    let reply = match word.parse::<Command>() {
         Err(e) => err_reply(&e),
         Ok(command) => {
             log::debug!("ipc: {command}");
             let (tx, rx) = mpsc::channel();
             if let Ok(mut q) = QUEUE.lock() {
-                q.push_back(Request { command, reply: tx });
+                q.push_back(Request {
+                    command,
+                    arg,
+                    reply: tx,
+                });
             }
             let core = crate::safety::CORE_HWND.load(std::sync::atomic::Ordering::SeqCst);
             unsafe { PostMessageW(core as _, WM_APP_IPC, 0, 0) };

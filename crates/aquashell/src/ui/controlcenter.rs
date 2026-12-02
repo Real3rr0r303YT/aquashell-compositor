@@ -1,4 +1,4 @@
-// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
+﻿// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
 // Copyright (C) 2026 Real3rr0r303YT
 //
 // This program is free software: you can redistribute it and/or modify
@@ -70,6 +70,8 @@ enum Hit {
     Mode(usize),
     Brightness,
     Volume,
+    WallImage,
+    WallEngine,
 }
 
 #[derive(Default)]
@@ -96,7 +98,7 @@ fn hwnd() -> HWND {
 }
 
 fn size() -> (i32, i32) {
-    (dpi(336), dpi(372))
+    (dpi(336), dpi(464))
 }
 
 pub fn is_open() -> bool {
@@ -688,6 +690,55 @@ fn paint(h: HWND) {
             }
             y += sl_h + gap;
         }
+
+        // Wallpaper tile: two pill buttons.
+        let wh = dpi(64) as f32;
+        tile(c, pad, y, full, wh, &theme);
+        c.text(
+            "Wallpaper",
+            pad as i32 + dpi(14),
+            y as i32 + dpi(6),
+            dpi(200),
+            dpi(22),
+            &title,
+            theme.text,
+            Align::Left,
+        );
+        let bh = dpi(26) as f32;
+        let by = y + wh - bh - dpi(10) as f32;
+        let bw = (full - dpi(24) as f32 - gap) / 2.0;
+        for (i, (hit, label)) in [
+            (Hit::WallImage, "Choose Image\u{2026}"),
+            (Hit::WallEngine, "Wallpaper Engine\u{2026}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bx = pad + dpi(12) as f32 + (bw + gap) * i as f32;
+            let bg = if hover == Some(hit) {
+                theme.accent
+            } else if theme.dark {
+                Rgba::WHITE.alpha(0.14)
+            } else {
+                Rgba::BLACK.alpha(0.07)
+            };
+            c.fill_rrect(bx, by, bw, bh, bh / 2.0, bg);
+            c.text(
+                label,
+                bx as i32,
+                by as i32,
+                bw as i32,
+                bh as i32,
+                &seg_font,
+                if hover == Some(hit) {
+                    Rgba::WHITE
+                } else {
+                    theme.text
+                },
+                Align::Center,
+            );
+            hits.push((hit, rect(bx, by, bw, bh)));
+        }
     });
     CC.with(|c| {
         let mut c = c.borrow_mut();
@@ -756,6 +807,16 @@ fn click(h: HWND, hit: Hit) {
             hide();
             let which = if hit == Hit::WifiRow { 0 } else { 1 };
             unsafe { PostMessageW(h, WM_APP_OPEN_MENU, which, 0) };
+            return;
+        }
+        Hit::WallImage | Hit::WallEngine => {
+            // Close first: the file dialog is modal.
+            hide();
+            if hit == Hit::WallImage {
+                crate::wallpaper::pick_image();
+            } else {
+                crate::wallpaper::pick_engine_scene();
+            }
             return;
         }
         Hit::Blur => {

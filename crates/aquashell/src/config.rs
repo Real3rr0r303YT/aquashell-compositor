@@ -50,6 +50,42 @@ pub struct Config {
     /// Window rules: `[[rules]]` tables.
     pub rules: Vec<Rule>,
     pub ignore: Ignore,
+    pub wallpaper: Wallpaper,
+}
+
+/// `[wallpaper]`: static images and Wallpaper Engine scenes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wallpaper {
+    /// "windows" (keep the current wallpaper), "image" or "wallpaper_engine".
+    pub mode: String,
+    /// Image for `mode = "image"` (.png, .jpg, .jpeg, .bmp, .webp).
+    #[serde(alias = "path")]
+    pub image_path: String,
+    /// "fill", "fit", "stretch", "center" or "span".
+    pub fit: String,
+    /// Path to wallpaper64.exe / wallpaper32.exe; empty = auto-detect via Steam.
+    pub wallpaper_engine_exe: String,
+    /// project.json path, project folder or workshop id.
+    pub wallpaper_engine_project: String,
+    /// Re-apply the image or scene every time AquaShell starts.
+    pub apply_on_start: bool,
+    /// Tint the glass from the wallpaper's colors and keep text contrast.
+    pub adapt_glass: bool,
+}
+
+impl Default for Wallpaper {
+    fn default() -> Self {
+        Self {
+            mode: "windows".into(),
+            image_path: String::new(),
+            fit: "fill".into(),
+            wallpaper_engine_exe: String::new(),
+            wallpaper_engine_project: String::new(),
+            apply_on_start: true,
+            adapt_glass: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -571,6 +607,16 @@ impl Config {
                 &["standard", "clear", "tinted", "dark"],
             )?;
         }
+        one_of(
+            "wallpaper.mode",
+            &self.wallpaper.mode,
+            &["windows", "image", "wallpaper_engine"],
+        )?;
+        one_of(
+            "wallpaper.fit",
+            &self.wallpaper.fit,
+            &["fill", "fit", "stretch", "center", "span"],
+        )?;
         let presets: Vec<&str> = std::iter::once("none")
             .chain(PRESETS.iter().map(|p| p.0))
             .collect();
@@ -696,6 +742,8 @@ impl Config {
             &mut self.animations.easing,
             &mut self.appearance.icon_style,
             &mut self.appearance.preset,
+            &mut self.wallpaper.mode,
+            &mut self.wallpaper.fit,
         ] {
             *s = s.trim().to_ascii_lowercase();
         }
@@ -943,6 +991,19 @@ mod tests {
         let off = Config::parse("[dock]\nmagnification = false\n").unwrap();
         assert_eq!(off.dock.magnification, 1.0);
         assert!(Config::parse("[topbar]\nmodules_right = [\"weather\"]\n").is_err());
+    }
+
+    #[test]
+    fn wallpaper_section() {
+        let cfg = Config::parse(
+            "[wallpaper]\nmode = \"image\"\npath = \"C:\\\\x.png\"\nfit = \"span\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.wallpaper.mode, "image");
+        assert_eq!(cfg.wallpaper.image_path, "C:\\x.png");
+        assert!(cfg.wallpaper.apply_on_start);
+        assert!(Config::parse("[wallpaper]\nfit = \"tile\"\n").is_err());
+        assert!(Config::parse("[wallpaper]\nmode = \"video\"\n").is_err());
     }
 
     #[test]

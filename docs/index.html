@@ -123,6 +123,10 @@
             <p>Acrylic blur behind every AquaShell surface, specular light edges, soft shadows and large corner radii. Set <code>glass_blur</code> to tune the blur, or <code>reduced_transparency = true</code> for solid surfaces.</p>
           </div>
           <div class="note">
+            <h3>Wallpaper</h3>
+            <p>Choose a picture (<code>.png</code>, <code>.jpg</code>, <code>.bmp</code>, <code>.webp</code>) or a Wallpaper Engine scene from the AquaShell menu, the Control Center or <code>aquashellctl wallpaper</code>. Images are set through Windows and stay after a restart. Scenes open through Wallpaper Engine's own command line and keep rendering behind the desktop icons, under the bar and dock. The glass tint follows the wallpaper's colors and keeps text readable.</p>
+          </div>
+          <div class="note">
             <h3>Taskbar</h3>
             <p>With <code>hide_taskbar = true</code> the Windows taskbar is hidden on all monitors without stopping <code>explorer.exe</code>. The work area is adjusted so maximized windows don't cover the bar or dock, and the taskbar is restored on quit, crash or kill.</p>
           </div>
@@ -170,6 +174,20 @@ keys = "ctrl+alt+1"
 action = "exec"
 arg = "wt.exe"</code></pre>
         </div>
+
+        <h3 class="subhead">Wallpaper</h3>
+        <pre><code>[wallpaper]
+# "windows" (keep), "image" or "wallpaper_engine"
+mode = "image"
+image_path = 'C:\Users\me\Pictures\wallpaper.png'
+# "fill", "fit", "stretch", "center" or "span"
+fit = "fill"
+# Empty = auto-detect wallpaper64.exe in your Steam libraries
+wallpaper_engine_exe = ""
+# project.json, project folder or workshop id
+wallpaper_engine_project = ""
+apply_on_start = true
+adapt_glass = true</code></pre>
 
         <h3 class="subhead">Default hotkeys</h3>
         <div class="table-scroll">
@@ -303,6 +321,7 @@ cd aquashell-compositor</code></pre>
               <tr><td><code>wifi</code></td><td>Show the Wi-Fi status</td></tr>
               <tr><td><code>bluetooth</code></td><td>Show the Bluetooth status</td></tr>
               <tr><td><code>emergency-restore</code></td><td>Restore taskbar, work area and Start menu now</td></tr>
+              <tr><td><code>wallpaper</code></td><td><code>set &lt;image&gt;</code> | <code>engine &lt;project.json or id&gt;</code> | <code>clear</code> | <code>status</code></td></tr>
               <tr><td><code>quit</code></td><td>Exit AquaShell safely and restore the taskbar</td></tr>
             </tbody>
           </table>

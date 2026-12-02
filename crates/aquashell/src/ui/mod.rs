@@ -84,6 +84,21 @@ pub struct Theme {
     pub radius: f32,
 }
 
+/// Pulls the glass tint toward the wallpaper's average color and raises its
+/// density where the wallpaper would otherwise hurt text contrast.
+fn adapt_tint(base: Rgba, mode: Mode, s: crate::wallpaper::Sample) -> Rgba {
+    let wall = Rgba::rgb(s.r, s.g, s.b);
+    let (mix, boost) = match mode {
+        // Dark glass on a bright wallpaper needs more density.
+        Mode::Dark => (0.16, if s.luminance > 0.45 { 0.14 } else { 0.0 }),
+        // Light glass on a dark wallpaper needs more density.
+        Mode::Light => (0.12, if s.luminance < 0.18 { 0.14 } else { 0.0 }),
+        Mode::Clear => (0.22, 0.0),
+    };
+    let tinted = base.mix(wall.alpha(base.a), mix);
+    tinted.alpha((base.a + boost).min(0.92))
+}
+
 fn tint_from(s: &str, fallback: Rgba) -> Rgba {
     Rgba::parse(s).unwrap_or(fallback)
 }
@@ -116,6 +131,15 @@ impl Theme {
             Mode::Light => tint_from(&a.tint_light, Rgba::rgba(246, 247, 250, 150)),
             Mode::Dark => tint_from(&a.tint_dark, Rgba::rgba(28, 30, 38, 140)),
             Mode::Clear => tint_from(&a.tint_clear, Rgba::rgba(255, 255, 255, 22)),
+        };
+        let explicit_tint = match mode {
+            Mode::Light => !a.tint_light.trim().is_empty(),
+            Mode::Dark => !a.tint_dark.trim().is_empty(),
+            Mode::Clear => !a.tint_clear.trim().is_empty(),
+        };
+        let base = match crate::wallpaper::sample() {
+            Some(s) if cfg.wallpaper.adapt_glass && !explicit_tint => adapt_tint(base, mode, s),
+            _ => base,
         };
         // Legacy overrides from v0.1 configs.
         let bar_base = Rgba::parse(&a.bar_background)
