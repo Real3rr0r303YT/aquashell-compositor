@@ -24,6 +24,7 @@ pub mod controlcenter;
 pub mod dock;
 pub mod finder;
 pub mod glass;
+pub mod glyphs;
 pub mod icons;
 pub mod input;
 pub mod launcher;
