@@ -442,6 +442,8 @@ pub fn windows_of(exe_name: &str) -> Vec<WinInfo> {
 }
 
 /// Distinct running applications as `(exe_name, exe_path)`, MRU first.
+/// (The dock now tracks AUMIDs itself; kept as a public query.)
+#[allow(dead_code)]
 pub fn running_apps() -> Vec<(String, String)> {
     let mut seen = HashSet::new();
     windows()

@@ -201,11 +201,21 @@ fn shell_icon(source: &str, list: i32) -> Option<HICON> {
     }
 }
 
-fn extract_icon(path: &str, size: i32) -> Option<HICON> {
+/// Extracts icon `index` (a negative value is a resource id) of a file.
+fn extract_icon(path: &str, index: i32, size: i32) -> Option<HICON> {
     let mut icon: HICON = std::ptr::null_mut();
     let mut id = 0u32;
     let n = unsafe {
-        PrivateExtractIconsW(wide(path).as_ptr(), 0, size, size, &mut icon, &mut id, 1, 0)
+        PrivateExtractIconsW(
+            wide(path).as_ptr(),
+            index,
+            size,
+            size,
+            &mut icon,
+            &mut id,
+            1,
+            0,
+        )
     };
     (n > 0 && n != u32::MAX && !icon.is_null()).then_some(icon)
 }
@@ -293,7 +303,30 @@ fn resize(src: &Bitmap, crop: (i32, i32, i32, i32), size: i32) -> Bitmap {
     }
 }
 
+/// Sources for which no real icon was found (they got the generic one).
+fn fallbacks() -> &'static Mutex<HashSet<String>> {
+    static F: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    F.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// `true` once an icon of `source` was rendered as the generic application
+/// icon because the source had no icon of its own.
+pub fn is_fallback(source: &str) -> bool {
+    fallbacks().lock().is_ok_and(|f| f.contains(source))
+}
+
 fn load_raw(source: &str, size: i32) -> Bitmap {
+    // "res:<index>|<file>": an icon resource, e.g. a shell stock icon.
+    if let Some((index, file)) = source.strip_prefix("res:").and_then(|r| r.split_once('|')) {
+        if let Some(b) = index
+            .parse::<i32>()
+            .ok()
+            .and_then(|i| extract_icon(file, i, size))
+            .and_then(|i| to_bitmap(i, size))
+        {
+            return b;
+        }
+    }
     // Jumbo (256 px) first; many classic apps only ship 32/48 px icons, which
     // the jumbo list centers in a mostly empty 256 px square - detect that.
     if let Some(b) = shell_icon(source, SHIL_JUMBO).and_then(|i| to_bitmap(i, 256)) {
@@ -313,8 +346,11 @@ fn load_raw(source: &str, size: i32) -> Bitmap {
         }
     }
     let path = source.strip_prefix("path:").unwrap_or(source);
-    if let Some(b) = extract_icon(path, size).and_then(|i| to_bitmap(i, size)) {
+    if let Some(b) = extract_icon(path, 0, size).and_then(|i| to_bitmap(i, size)) {
         return b;
+    }
+    if let Ok(mut f) = fallbacks().lock() {
+        f.insert(source.to_string());
     }
     let fallback = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
     // Shared system icon: render without destroying it.
