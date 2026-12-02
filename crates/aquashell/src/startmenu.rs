@@ -19,12 +19,13 @@
 //! How it works (and why it is safe):
 //! - A low-level keyboard hook runs on its **own thread** that does nothing
 //!   but watch input, so a busy UI can never delay system input.
-//! - When the Windows key goes down, an unassigned key (vkE8, the "menu
-//!   mask") is injected right behind it. Windows then treats the press as a
-//!   shortcut and does not open Start when Win is released. The real Win
-//!   down *and* up always pass through untouched: nothing is ever swallowed
-//!   or synthesized for a modifier, so the Win key can never get stuck, even
-//!   if an injection is blocked (e.g. by UIPI).
+//! - When a lone Windows key press is released, an unassigned key (vkE8,
+//!   the "menu mask") is injected from the hook, which Windows processes
+//!   before the Win up. Windows then treats the press as a shortcut and
+//!   does not open Start. The real Win down *and* up always pass through
+//!   untouched: nothing is ever swallowed or synthesized for a modifier, so
+//!   the Win key can never get stuck, even if an injection is blocked (e.g.
+//!   by UIPI).
 //! - If the Win press stays *lone* (no other key, no mouse button or wheel,
 //!   no other modifier held), releasing it asks the core window to toggle
 //!   the Finder. Win+L, Win+Tab, Win+D, Win+Shift+S, Win+R ... are combos and
@@ -238,8 +239,6 @@ fn on_win_down(vk: u32) {
     let ours = !foreground_above_us();
     WIN_OURS.store(ours, Ordering::SeqCst);
     if ours {
-        // Queued right behind this Win down: Start will not open on release.
-        send(&[key(VK_MASK, false), key(VK_MASK, true)]);
         post_self(TM_MOUSE_ON);
     }
 }
@@ -253,6 +252,11 @@ fn on_win_up(vk: u32) {
         && WIN_VK.load(Ordering::SeqCst) == vk
         && !MOUSE_BUTTONS.iter().any(|&b| pressed(b));
     if lone && WIN_OURS.swap(false, Ordering::SeqCst) {
+        // Input injected from inside the hook is processed *before* the
+        // event being hooked, so the mask lands between Win down and this
+        // Win up: Windows sees a shortcut and does not open Start. (Sent at
+        // Win *down* it landed before the Win down and Start still opened.)
+        send(&[key(VK_MASK, false), key(VK_MASK, true)]);
         notify_core();
     }
 }
