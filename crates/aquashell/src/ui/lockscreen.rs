@@ -1,0 +1,808 @@
+// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
+// Copyright (C) 2026 Real3rr0r303YT
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! The AquaShell lock screen (`aquashell --lock`, `aquashellctl lock`, and
+//! optionally when AquaShell starts as the shell).
+//!
+//! A full-screen window over every monitor: the blurred wallpaper, a large
+//! clock and date, the account's avatar and name, and a password field
+//! checked with `LogonUserW` on a worker thread. Sleep, Restart and Shut
+//! Down sit at the bottom.
+//!
+//! This is a privacy screen in front of the desktop, not a replacement for
+//! the Windows lock: Ctrl+Alt+Del still reaches Windows. "Lock Screen" in
+//! the AquaShell menu and Win+L keep using the real Windows lock, and the
+//! "Windows sign-in" link here hands over to it (for PIN, Hello and smart
+//! card sign-in, which `LogonUserW` cannot check).
+
+use std::cell::{Cell, RefCell};
+use std::time::Instant;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetSystemMetrics, IsWindowVisible,
+    KillTimer, PostMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, HWND_TOPMOST,
+    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SWP_SHOWWINDOW, SW_HIDE, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use super::canvas::{Align, Bitmap, Canvas, Rgba};
+use super::{dpi, kit, point_from_lparam, Font, HwndSlot};
+use crate::i18n::{is_german, pick};
+use crate::os;
+use crate::sys::power::{self, PowerAction};
+
+const CLASS: &str = "AquaShell.Lock";
+const TIMER_TICK: usize = 1;
+/// Posted by the worker thread: wparam 1 = password accepted.
+const WM_APP_LOGON: u32 = 0x8000 + 41;
+/// Size of the blurred wallpaper copy (scaled up when drawn).
+const BG_W: u32 = 320;
+const BG_H: u32 = 180;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    Field,
+    Submit,
+    WindowsSignIn,
+    Sleep,
+    Restart,
+    ShutDown,
+    Credit,
+    Coffee,
+}
+
+thread_local! {
+    static HWND_: HwndSlot = const { HwndSlot::new() };
+    static HITS: RefCell<Vec<(Hit, RECT)>> = const { RefCell::new(Vec::new()) };
+    static HOVER: Cell<Option<Hit>> = const { Cell::new(None) };
+    /// Typed password (UTF-16), wiped after every attempt.
+    static PASSWORD: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    static CHECKING: Cell<bool> = const { Cell::new(false) };
+    /// Time of the last rejected password (shake + message).
+    static REJECTED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static BACKGROUND: RefCell<Option<Bitmap>> = const { RefCell::new(None) };
+    static LAST_MINUTE: Cell<u16> = const { Cell::new(u16::MAX) };
+}
+
+fn hwnd() -> HWND {
+    HWND_.with(|h| h.get())
+}
+
+pub fn is_visible() -> bool {
+    let h = hwnd();
+    !h.is_null() && unsafe { IsWindowVisible(h) } != 0
+}
+
+/// The signed-in account's name.
+fn user_name() -> String {
+    std::env::var("USERNAME").unwrap_or_else(|_| "User".into())
+}
+
+/// Two-letter initials for the avatar.
+pub fn initials(name: &str) -> String {
+    let parts: Vec<&str> = name
+        .split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-')
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut out = String::new();
+    for p in parts.iter().take(2) {
+        if let Some(c) = p.chars().next() {
+            out.extend(c.to_uppercase());
+        }
+    }
+    if out.is_empty() {
+        out.push('?');
+    }
+    out
+}
+
+/// "Wednesday, 2 December" / "Mittwoch, 2. Dezember".
+pub fn date_line(t: &crate::clock::LocalTime, german: bool) -> String {
+    const DAYS_EN: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const DAYS_DE: [&str; 7] = [
+        "Sonntag",
+        "Montag",
+        "Dienstag",
+        "Mittwoch",
+        "Donnerstag",
+        "Freitag",
+        "Samstag",
+    ];
+    const MONTHS_EN: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const MONTHS_DE: [&str; 12] = [
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+    ];
+    let wd = (t.weekday % 7) as usize;
+    let m = (t.month.clamp(1, 12) - 1) as usize;
+    if german {
+        format!("{}, {}. {}", DAYS_DE[wd], t.day, MONTHS_DE[m])
+    } else {
+        format!("{}, {} {}", DAYS_EN[wd], t.day, MONTHS_EN[m])
+    }
+}
+
+/// Three box-blur passes over an opaque ARGB image.
+fn blur(px: &mut [u32], w: usize, h: usize, radius: usize) {
+    let mut tmp = vec![0u32; px.len()];
+    for _ in 0..3 {
+        for horizontal in [true, false] {
+            let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+            for o in 0..outer {
+                let idx = |i: usize| {
+                    if horizontal {
+                        o * w + i
+                    } else {
+                        i * w + o
+                    }
+                };
+                let mut sum = [0u32; 3];
+                let get = |p: u32, k: usize| (p >> (16 - 8 * k)) & 0xFF;
+                let n = (2 * radius + 1) as u32;
+                for i in 0..=(2 * radius) {
+                    let p = px[idx(i.saturating_sub(radius).min(inner - 1))];
+                    for (k, s) in sum.iter_mut().enumerate() {
+                        *s += get(p, k);
+                    }
+                }
+                for i in 0..inner {
+                    tmp[idx(i)] =
+                        0xFF00_0000 | (sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n);
+                    let add = px[idx((i + radius + 1).min(inner - 1))];
+                    let sub = px[idx(i.saturating_sub(radius))];
+                    for (k, s) in sum.iter_mut().enumerate() {
+                        *s = *s + get(add, k) - get(sub, k);
+                    }
+                }
+            }
+            px.copy_from_slice(&tmp);
+        }
+    }
+}
+
+fn load_background() -> Option<Bitmap> {
+    let path = crate::wallpaper::current_windows_wallpaper()?;
+    let mut px = crate::wallpaper::thumbnail(&path, BG_W, BG_H)?;
+    blur(&mut px, BG_W as usize, BG_H as usize, 5);
+    Some(Bitmap {
+        w: BG_W as i32,
+        h: BG_H as i32,
+        px,
+    })
+}
+
+pub fn show() {
+    if hwnd().is_null() {
+        let class = super::register_class(CLASS, Some(wndproc));
+        let h = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                class.as_ptr(),
+                os::wide("AquaShell Lock Screen").as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                super::hinstance(),
+                std::ptr::null(),
+            )
+        };
+        if h.is_null() {
+            return;
+        }
+        HWND_.with(|s| s.set(h));
+    }
+    BACKGROUND.with(|b| *b.borrow_mut() = load_background());
+    wipe_password();
+    REJECTED.with(|r| r.set(None));
+    // Close every other AquaShell surface that could sit on top.
+    super::confirm::hide();
+    super::settings::hide();
+    super::setup::hide();
+    let h = hwnd();
+    let (x, y, w, hh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    unsafe {
+        SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, SWP_SHOWWINDOW);
+        SetForegroundWindow(h);
+        SetFocus(h);
+        SetTimer(h, TIMER_TICK, 500, None);
+        InvalidateRect(h, std::ptr::null(), 0);
+    }
+    log::info!("lock screen shown");
+}
+
+fn unlock() {
+    let h = hwnd();
+    wipe_password();
+    if !h.is_null() {
+        unsafe {
+            KillTimer(h, TIMER_TICK);
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+    BACKGROUND.with(|b| *b.borrow_mut() = None);
+    log::info!("lock screen unlocked");
+}
+
+fn wipe_password() {
+    PASSWORD.with(|p| {
+        let mut p = p.borrow_mut();
+        p.iter_mut().for_each(|c| *c = 0);
+        p.clear();
+    });
+}
+
+fn submit() {
+    if CHECKING.with(|c| c.get()) {
+        return;
+    }
+    let mut password = PASSWORD.with(|p| p.borrow().clone());
+    wipe_password();
+    if password.is_empty() {
+        return;
+    }
+    CHECKING.with(|c| c.set(true));
+    let h = hwnd() as isize;
+    let user = user_name();
+    let spawned = std::thread::Builder::new()
+        .name("aquashell-logon".into())
+        .spawn(move || {
+            password.push(0);
+            let ok = check_password(&user, &password);
+            password.iter_mut().for_each(|c| *c = 0);
+            unsafe { PostMessageW(h as HWND, WM_APP_LOGON, ok as usize, 0) };
+        });
+    if spawned.is_err() {
+        CHECKING.with(|c| c.set(false));
+    }
+}
+
+/// Validates the password of the signed-in account with `LogonUserW`.
+/// `password` is NUL-terminated UTF-16.
+fn check_password(user: &str, password: &[u16]) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
+    };
+    let domain = match (std::env::var("USERDOMAIN"), std::env::var("COMPUTERNAME")) {
+        (Ok(d), Ok(c)) if !d.eq_ignore_ascii_case(&c) => d,
+        _ => ".".to_string(),
+    };
+    let (u, d) = (os::wide(user), os::wide(&domain));
+    let mut token: HANDLE = std::ptr::null_mut();
+    let ok = unsafe {
+        LogonUserW(
+            u.as_ptr(),
+            d.as_ptr(),
+            password.as_ptr(),
+            LOGON32_LOGON_INTERACTIVE,
+            LOGON32_PROVIDER_DEFAULT,
+            &mut token,
+        )
+    } != 0;
+    if !token.is_null() {
+        unsafe { CloseHandle(token) };
+    }
+    ok
+}
+
+fn primary_rect() -> RECT {
+    // Client coordinates: the window starts at the virtual screen origin.
+    let (vx, vy, w, h) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXSCREEN),
+            GetSystemMetrics(SM_CYSCREEN),
+        )
+    };
+    kit::rect(-vx, -vy, w, h)
+}
+
+fn monitor_rects() -> Vec<RECT> {
+    let (vx, vy) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    };
+    let list: Vec<RECT> = crate::monitors::all()
+        .iter()
+        .map(|m| {
+            let r = m.rect.to_win();
+            kit::rect(r.left - vx, r.top - vy, r.right - r.left, r.bottom - r.top)
+        })
+        .collect();
+    if list.is_empty() {
+        vec![primary_rect()]
+    } else {
+        list
+    }
+}
+
+fn paint(h: HWND) {
+    let theme = super::theme();
+    let hover = HOVER.with(|c| c.get());
+    let german = is_german();
+    let now = crate::clock::now();
+    let time = crate::clock::format(&now, "%-H:%M");
+    let date = date_line(&now, german);
+    let name = user_name();
+    let typed = PASSWORD.with(|p| p.borrow().len());
+    let checking = CHECKING.with(|c| c.get());
+    let rejected = REJECTED
+        .with(|r| r.get())
+        .map(|t| t.elapsed().as_secs_f32())
+        .filter(|s| *s < 3.0);
+    let white = Rgba::WHITE;
+    let soft = Rgba::WHITE.alpha(0.78);
+    let mut hits: Vec<(Hit, RECT)> = Vec::new();
+
+    super::paint_with(h, |c| {
+        // Background: blurred wallpaper on every monitor, or a calm gradient.
+        let bg = BACKGROUND.with(|b| b.borrow().clone());
+        for m in monitor_rects() {
+            let (x, y, w, hh) = (
+                m.left as f32,
+                m.top as f32,
+                (m.right - m.left) as f32,
+                (m.bottom - m.top) as f32,
+            );
+            match &bg {
+                Some(b) => c.blit_scaled(b, x, y, w, hh, 1.0),
+                None => c.fill_rrect_vgrad(
+                    x,
+                    y,
+                    w,
+                    hh,
+                    0.0,
+                    Rgba::rgb(44, 62, 96),
+                    Rgba::rgb(18, 22, 38),
+                ),
+            }
+            c.fill_rrect(x, y, w, hh, 0.0, Rgba::BLACK.alpha(0.22));
+        }
+
+        let p = primary_rect();
+        let pw = p.right - p.left;
+        let ph = p.bottom - p.top;
+        // Date and time, top centre.
+        let date_font = Font::new(dpi(22), 600);
+        let time_font = Font::new(dpi(108), 700);
+        let mut y = p.top + ph / 12;
+        c.text(
+            &date,
+            p.left,
+            y,
+            pw,
+            dpi(32),
+            &date_font,
+            soft,
+            Align::Center,
+        );
+        y += dpi(30);
+        c.text(
+            &time,
+            p.left,
+            y,
+            pw,
+            dpi(130),
+            &time_font,
+            white,
+            Align::Center,
+        );
+
+        // Avatar, name and password field, lower centre.
+        let shake = rejected.map_or(0.0, |s| {
+            if s < 0.5 {
+                (s * 40.0).sin() * dpi(10) as f32 * (1.0 - s * 2.0)
+            } else {
+                0.0
+            }
+        });
+        let ax = (p.left + pw / 2) as f32;
+        let ar = dpi(48) as f32;
+        let ay = (p.top + ph * 62 / 100) as f32 - ar;
+        c.shadow_rrect(
+            ax - ar,
+            ay - ar + 3.0,
+            ar * 2.0,
+            ar * 2.0,
+            ar,
+            10.0,
+            Rgba::BLACK.alpha(0.3),
+        );
+        c.fill_rrect_vgrad(
+            ax - ar,
+            ay - ar,
+            ar * 2.0,
+            ar * 2.0,
+            ar,
+            Rgba::rgb(168, 176, 190),
+            Rgba::rgb(110, 118, 134),
+        );
+        c.text(
+            &initials(&name),
+            (ax - ar) as i32,
+            (ay - ar) as i32,
+            (ar * 2.0) as i32,
+            (ar * 2.0) as i32,
+            &Font::new(dpi(38), 600),
+            white,
+            Align::Center,
+        );
+        let mut fy = (ay + ar) as i32 + dpi(14);
+        c.text(
+            &name,
+            p.left,
+            fy,
+            pw,
+            dpi(26),
+            &Font::new(dpi(17), 600),
+            white,
+            Align::Center,
+        );
+        fy += dpi(36);
+        let fw = dpi(240);
+        let fh = dpi(34);
+        let fx = p.left + (pw - fw) / 2 + shake as i32;
+        c.fill_rrect(
+            fx as f32,
+            fy as f32,
+            fw as f32,
+            fh as f32,
+            fh as f32 / 2.0,
+            Rgba::WHITE.alpha(0.22),
+        );
+        c.stroke_rrect(
+            fx as f32,
+            fy as f32,
+            fw as f32,
+            fh as f32,
+            fh as f32 / 2.0,
+            1.0,
+            Rgba::WHITE.alpha(0.5),
+            Rgba::WHITE.alpha(0.15),
+        );
+        let field_font = Font::new(dpi(13), 400);
+        if typed == 0 {
+            let placeholder = if checking {
+                pick("Checking\u{2026}", "Wird geprüft\u{2026}")
+            } else {
+                pick("Enter Password", "Passwort eingeben")
+            };
+            c.text(
+                placeholder,
+                fx + dpi(16),
+                fy,
+                fw - dpi(50),
+                fh,
+                &field_font,
+                soft,
+                Align::Left,
+            );
+        } else {
+            let r = dpi(4) as f32;
+            for i in 0..typed.min(20) {
+                c.fill_circle(
+                    (fx + dpi(20)) as f32 + i as f32 * r * 3.2,
+                    (fy + fh / 2) as f32,
+                    r,
+                    white,
+                );
+            }
+            // Submit arrow.
+            let bx = (fx + fw - fh / 2) as f32;
+            let by = (fy + fh / 2) as f32;
+            let br = (fh / 2 - dpi(4)) as f32;
+            c.fill_circle(
+                bx,
+                by,
+                br,
+                if hover == Some(Hit::Submit) {
+                    Rgba::WHITE.alpha(0.55)
+                } else {
+                    Rgba::WHITE.alpha(0.35)
+                },
+            );
+            c.text(
+                "\u{2192}",
+                (bx - br) as i32,
+                (by - br) as i32,
+                (br * 2.0) as i32,
+                (br * 2.0) as i32,
+                &Font::new(dpi(14), 700),
+                white,
+                Align::Center,
+            );
+            hits.push((Hit::Submit, kit::rect(fx + fw - fh, fy, fh, fh)));
+        }
+        hits.push((Hit::Field, kit::rect(fx, fy, fw, fh)));
+        fy += fh + dpi(12);
+        let small = Font::new(dpi(12), 400);
+        if rejected.is_some() {
+            c.text(
+                pick("Incorrect password", "Falsches Passwort"),
+                p.left,
+                fy,
+                pw,
+                dpi(18),
+                &small,
+                white,
+                Align::Center,
+            );
+        }
+        fy += dpi(22);
+        let link = pick(
+            "Use Windows sign-in (PIN, Windows Hello)",
+            "Windows-Anmeldung verwenden (PIN, Windows Hello)",
+        );
+        let lw = Canvas::measure(link, &small).0;
+        let lr = kit::rect(p.left + (pw - lw) / 2, fy, lw, dpi(18));
+        c.text(
+            link,
+            lr.left,
+            lr.top,
+            lw,
+            dpi(18),
+            &small,
+            if hover == Some(Hit::WindowsSignIn) {
+                white
+            } else {
+                soft
+            },
+            Align::Center,
+        );
+        hits.push((Hit::WindowsSignIn, lr));
+
+        // Power buttons, bottom centre.
+        let buttons = [
+            (Hit::Sleep, pick("Sleep", "Ruhezustand")),
+            (Hit::Restart, pick("Restart", "Neustarten")),
+            (Hit::ShutDown, pick("Shut Down", "Ausschalten")),
+        ];
+        let br = dpi(24);
+        let gap = dpi(96);
+        let total = gap * (buttons.len() as i32 - 1);
+        let by = p.bottom - dpi(130);
+        for (i, (hit, label)) in buttons.iter().enumerate() {
+            let cx = p.left + pw / 2 - total / 2 + i as i32 * gap;
+            let fill = if hover == Some(*hit) {
+                Rgba::WHITE.alpha(0.38)
+            } else {
+                Rgba::WHITE.alpha(0.2)
+            };
+            c.fill_circle(cx as f32, by as f32, br as f32, fill);
+            let gs = br as f32 * 1.0;
+            match hit {
+                Hit::Sleep => super::glyphs::moon(c, cx as f32, by as f32, gs, white),
+                Hit::Restart => super::glyphs::restart(c, cx as f32, by as f32, gs, white),
+                _ => super::glyphs::power(c, cx as f32, by as f32, gs, white),
+            }
+            c.text(
+                label,
+                cx - gap / 2,
+                by + br + dpi(6),
+                gap,
+                dpi(18),
+                &small,
+                white,
+                Align::Center,
+            );
+            hits.push((*hit, kit::rect(cx - br, by - br, br * 2, br * 2 + dpi(26))));
+        }
+
+        // Creator credit and support link.
+        let links = [
+            (Hit::Credit, aquashell_ipc::CREATOR_CREDIT),
+            (Hit::Coffee, "Buy Me a Coffee"),
+        ];
+        let fy = p.bottom - dpi(40);
+        let row = kit::link_row(
+            c,
+            &theme,
+            &links,
+            p.left + pw / 2,
+            fy,
+            dpi(18),
+            &small,
+            hover,
+            soft,
+        );
+        hits.extend(row);
+    });
+    HITS.with(|b| *b.borrow_mut() = hits);
+}
+
+fn click(hit: Hit) {
+    match hit {
+        Hit::Submit => submit(),
+        Hit::Field => {}
+        Hit::WindowsSignIn => {
+            unlock();
+            power::lock_screen();
+        }
+        Hit::Sleep => power::sleep(),
+        Hit::Restart => power::perform(PowerAction::Restart),
+        Hit::ShutDown => power::perform(PowerAction::ShutDown),
+        Hit::Credit => {
+            os::shell_open(aquashell_ipc::TIKTOK_URL, None);
+        }
+        Hit::Coffee => {
+            os::shell_open(aquashell_ipc::SUPPORT_URL, None);
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    crate::safety::guard("lockscreen", None, || match msg {
+        WM_PAINT => {
+            paint(h);
+            Some(0)
+        }
+        WM_ERASEBKGND => Some(1),
+        WM_CHAR => {
+            match wparam as u32 {
+                0x08 => {
+                    PASSWORD.with(|p| p.borrow_mut().pop());
+                }
+                0x0D => submit(),
+                0x1B => wipe_password(),
+                c if c >= 0x20 && !CHECKING.with(|k| k.get()) => {
+                    PASSWORD.with(|p| {
+                        let mut p = p.borrow_mut();
+                        if p.len() < 256 {
+                            p.push(c as u16);
+                        }
+                    });
+                }
+                _ => {}
+            }
+            InvalidateRect(h, std::ptr::null(), 0);
+            Some(0)
+        }
+        WM_KEYDOWN => Some(0),
+        WM_MOUSEMOVE => {
+            let (x, y) = point_from_lparam(lparam);
+            let b = HITS.with(|v| kit::hit(&v.borrow(), x, y));
+            if HOVER.with(|c| c.replace(b)) != b {
+                InvalidateRect(h, std::ptr::null(), 0);
+            }
+            Some(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point_from_lparam(lparam);
+            if let Some(hit) = HITS.with(|v| kit::hit(&v.borrow(), x, y)) {
+                click(hit);
+            }
+            Some(0)
+        }
+        WM_APP_LOGON => {
+            CHECKING.with(|c| c.set(false));
+            if wparam == 1 {
+                unlock();
+            } else {
+                log::info!("lock screen: password rejected");
+                REJECTED.with(|r| r.set(Some(Instant::now())));
+                InvalidateRect(h, std::ptr::null(), 0);
+            }
+            Some(0)
+        }
+        WM_TIMER if wparam == TIMER_TICK => {
+            // Keep the keyboard: nothing else should take focus while locked.
+            if GetForegroundWindow() != h {
+                SetForegroundWindow(h);
+                SetFocus(h);
+            }
+            let minute = crate::clock::now().minute;
+            let animating = REJECTED
+                .with(|r| r.get())
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 3.2);
+            if LAST_MINUTE.with(|m| m.replace(minute)) != minute || animating {
+                if animating {
+                    SetTimer(h, TIMER_TICK, 16, None);
+                } else {
+                    SetTimer(h, TIMER_TICK, 500, None);
+                }
+                InvalidateRect(h, std::ptr::null(), 0);
+            }
+            Some(0)
+        }
+        _ => None,
+    })
+    .unwrap_or_else(|| DefWindowProcW(h, msg, wparam, lparam))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_from_names() {
+        assert_eq!(initials("muham"), "M");
+        assert_eq!(initials("Jane Doe"), "JD");
+        assert_eq!(initials("john.smith"), "JS");
+        assert_eq!(initials(""), "?");
+    }
+
+    #[test]
+    fn date_lines() {
+        let t = crate::clock::LocalTime {
+            year: 2026,
+            month: 12,
+            day: 2,
+            weekday: 3,
+            hour: 9,
+            minute: 41,
+            second: 0,
+            millis: 0,
+        };
+        assert_eq!(date_line(&t, false), "Wednesday, 2 December");
+        assert_eq!(date_line(&t, true), "Mittwoch, 2. Dezember");
+    }
+
+    #[test]
+    fn blur_keeps_flat_images_flat() {
+        let mut px = vec![0xFF33_6699u32; 40 * 20];
+        blur(&mut px, 40, 20, 3);
+        assert!(px.iter().all(|&p| p == 0xFF33_6699));
+    }
+}

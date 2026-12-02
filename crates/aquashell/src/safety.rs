@@ -141,16 +141,39 @@ pub fn spawn_watchdog() {
     }
 }
 
+/// True when the watched AquaShell ended abnormally while it is the
+/// per-user shell and no Explorer shell is running. A sign-out or shutdown
+/// in progress is not a crash.
+fn crashed_as_shell(exit_code: u32) -> bool {
+    use aquashell_ipc::shell;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    exit_code != 0
+        && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } == 0
+        && shell::current_shell().is_some_and(|v| shell::is_aquashell(&v))
+        && !shell::explorer_shell_running()
+}
+
 /// Body of the watchdog process: wait until `pid` exits, then restore the
 /// taskbar if it was left hidden.
 pub fn run_watchdog(pid: u32) -> i32 {
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     crate::monitors::ensure_dpi_aware();
+    let mut exit_code: u32 = 0;
     unsafe {
-        let h = OpenProcess(SYNCHRONIZE, 0, pid);
+        let h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if !h.is_null() {
             WaitForSingleObject(h, INFINITE);
+            GetExitCodeProcess(h, &mut exit_code);
             CloseHandle(h);
         }
+    }
+    if crashed_as_shell(exit_code) {
+        // AquaShell was this user's shell and died: without this the
+        // session would be left with no shell at all.
+        log::warn!("AquaShell (pid {pid}) crashed with code {exit_code:#x} - restoring Explorer");
+        let _ = aquashell_ipc::shell::restore_explorer();
     }
     // Only restore what *our* parent left behind: a newer instance may
     // already have written its own marker.

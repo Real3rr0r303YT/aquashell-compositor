@@ -100,6 +100,12 @@ fn german(s: &str) -> Option<&'static str> {
         "Sleep" => "Ruhezustand",
         "Lock Screen" => "Bildschirm sperren",
         "Restart Shell" => "Shell neu starten",
+        "AquaShell Settings\u{2026}" => "AquaShell-Einstellungen\u{2026}",
+        "Edit Config File" => "Konfigurationsdatei bearbeiten",
+        "Restart AquaShell" => "AquaShell neu starten",
+        "Restart\u{2026}" => "Neustarten\u{2026}",
+        "Shut Down\u{2026}" => "Ausschalten\u{2026}",
+        "Log Out\u{2026}" => "Abmelden\u{2026}",
         "Support on Buy Me a Coffee \u{2615}" => "Auf Buy Me a Coffee unterstützen \u{2615}",
         "Quit AquaShell" => "AquaShell beenden",
         // Application menus

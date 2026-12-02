@@ -43,6 +43,8 @@ pub enum HotkeyAction {
     ToggleStartMenu,
     ReloadConfig,
     SafeExit,
+    /// Make Explorer the shell again (HKCU), start it and quit AquaShell.
+    RestoreExplorer,
     /// Any `aquashellctl` command (from `[[bind]]`).
     Command(Command),
     /// Start a program (from `[[bind]]`).
@@ -114,7 +116,7 @@ fn vk_from_name(name: &str) -> Option<u32> {
 
 fn bindings(cfg: &Config) -> Vec<(String, String, HotkeyAction)> {
     let kb = &cfg.keybindings;
-    let fixed: [(&str, &str, HotkeyAction); 15] = [
+    let fixed: [(&str, &str, HotkeyAction); 16] = [
         ("launcher", &kb.launcher, HotkeyAction::Launcher),
         ("finder", &kb.finder, HotkeyAction::Finder),
         ("center", &kb.center, HotkeyAction::Window(WmAction::Center)),
@@ -156,6 +158,11 @@ fn bindings(cfg: &Config) -> Vec<(String, String, HotkeyAction)> {
             HotkeyAction::ReloadConfig,
         ),
         ("safe_exit", &kb.safe_exit, HotkeyAction::SafeExit),
+        (
+            "restore_explorer",
+            &kb.restore_explorer,
+            HotkeyAction::RestoreExplorer,
+        ),
         (
             "emergency_restore",
             &kb.emergency_restore,

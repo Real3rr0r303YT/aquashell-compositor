@@ -73,6 +73,10 @@ const CMD_WALL_IMAGE: u32 = 14;
 const CMD_WALL_ENGINE: u32 = 15;
 const CMD_SETUP: u32 = 16;
 const CMD_RESTORE_EXPLORER: u32 = 17;
+const CMD_SETTINGS: u32 = 18;
+const CMD_SYS_RESTART: u32 = 19;
+const CMD_SHUT_DOWN: u32 = 20;
+const CMD_LOG_OUT: u32 = 21;
 
 const EMPTY: RECT = RECT {
     left: 0,
@@ -803,9 +807,10 @@ fn show_aquashell_menu(h: HWND, left: i32) {
     let mut entries = vec![
         Entry::item(CMD_ABOUT, "About AquaShell"),
         Entry::Separator,
-        Entry::item(CMD_OPEN_CONFIG, "Settings\u{2026}").detail("Edit Config"),
-        Entry::item(CMD_RELOAD, "Reload Config"),
+        Entry::item(CMD_SETTINGS, "AquaShell Settings\u{2026}"),
+        Entry::item(CMD_SETUP, "Setup Wizard\u{2026}"),
         Entry::item(CMD_FINDER, "Applications Finder"),
+        Entry::Separator,
         Entry::item(CMD_WALL_IMAGE, "Choose Wallpaper Image\u{2026}"),
         Entry::item(CMD_WALL_ENGINE, "Choose Wallpaper Engine Scene\u{2026}"),
         Entry::checked(CMD_TOGGLE_DOCK, "Show Dock", super::dock::is_enabled()),
@@ -814,12 +819,18 @@ fn show_aquashell_menu(h: HWND, left: i32) {
             "Replace Start Menu",
             crate::startmenu::is_active(),
         ),
+        Entry::item(CMD_OPEN_CONFIG, "Edit Config File"),
+        Entry::item(CMD_RELOAD, "Reload Config"),
         Entry::item(CMD_OPEN_LOG, "Open Log File"),
-        Entry::item(CMD_SETUP, "Setup Wizard\u{2026}"),
         Entry::Separator,
         Entry::item(CMD_SLEEP, "Sleep"),
+        Entry::item(CMD_SYS_RESTART, "Restart\u{2026}"),
+        Entry::item(CMD_SHUT_DOWN, "Shut Down\u{2026}"),
+        Entry::Separator,
         Entry::item(CMD_LOCK, "Lock Screen").shortcut("Win+L"),
-        Entry::item(CMD_RESTART, "Restart Shell"),
+        Entry::item(CMD_LOG_OUT, "Log Out\u{2026}"),
+        Entry::Separator,
+        Entry::item(CMD_RESTART, "Restart AquaShell"),
         Entry::Separator,
     ];
     let shell_override = aquashell_ipc::shell::current_shell()
@@ -841,6 +852,10 @@ fn show_aquashell_menu(h: HWND, left: i32) {
     let (x, y, up) = menu_anchor(h, left);
     match popover::popup(&entries, x, y, up) {
         Some(CMD_ABOUT) => super::about::show(),
+        Some(CMD_SETTINGS) => super::settings::show(),
+        Some(CMD_SYS_RESTART) => super::confirm::show(sys::power::PowerAction::Restart),
+        Some(CMD_SHUT_DOWN) => super::confirm::show(sys::power::PowerAction::ShutDown),
+        Some(CMD_LOG_OUT) => super::confirm::show(sys::power::PowerAction::LogOut),
         Some(CMD_SETUP) => super::setup::show(),
         Some(CMD_RESTORE_EXPLORER) => match crate::shellmode::command("restore-explorer") {
             Ok(_) => show_status(crate::i18n::pick(

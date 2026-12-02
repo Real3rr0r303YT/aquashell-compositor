@@ -27,7 +27,6 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
     SystemParametersInfoW, SPI_GETWORKAREA, SW_SHOWNORMAL,
@@ -127,23 +126,25 @@ pub fn work_area() -> RECT {
 
 /// Opens a URL, file, URI or executable with the shell's default handler.
 pub fn shell_open(target: &str, args: Option<&str>) -> bool {
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
     let op = wide("open");
     let file = wide(target);
     let params = args.map(wide);
-    let res = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            op.as_ptr(),
-            file.as_ptr(),
-            params.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // ShellExecute returns a value > 32 on success.
-    let ok = res as isize > 32;
+    // ShellExecuteExW with SEE_MASK_NOASYNC: works the same with and
+    // without Explorer as the shell, and finishes before we return.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.lpVerb = op.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+    info.nShow = SW_SHOWNORMAL;
+    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
     if !ok {
-        log::warn!("failed to open '{target}' (code {})", res as isize);
+        log::warn!(
+            "failed to open '{target}' (code {})",
+            info.hInstApp as isize
+        );
     }
     ok
 }
