@@ -53,6 +53,10 @@ const CLASS: &str = "AquaShell.Finder";
 const TIMER_ANIM: usize = 1;
 const TIMER_CARET: usize = 2;
 const TIMER_SHIMMER: usize = 3;
+/// Re-checks activation shortly after a deactivation (see WM_ACTIVATE).
+const TIMER_DEACTIVATE: usize = 4;
+/// How long a deactivation may last before the Finder closes.
+const DEACTIVATE_GRACE_MS: u32 = 150;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DPICHANGED: u32 = 0x02E0;
 const WHEEL_DELTA: i32 = 120;
@@ -611,6 +615,7 @@ pub fn hide() {
             KillTimer(h, TIMER_CARET);
             KillTimer(h, TIMER_ANIM);
             KillTimer(h, TIMER_SHIMMER);
+            KillTimer(h, TIMER_DEACTIVATE);
             ShowWindow(h, SW_HIDE);
         }
     }
@@ -1222,6 +1227,12 @@ fn d_moved(d: Option<Drag>) -> bool {
 
 fn on_timer(h: HWND, id: usize) {
     match id {
+        TIMER_DEACTIVATE => {
+            unsafe { KillTimer(h, TIMER_DEACTIVATE) };
+            if unsafe { GetForegroundWindow() } != h {
+                close();
+            }
+        }
         TIMER_ANIM => {
             let (done_closing, busy) = STATE.with(|s| {
                 let mut st = s.borrow_mut();
@@ -1265,8 +1276,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_ERASEBKGND => Some(1),
         WM_DPICHANGED => Some(0),
         WM_ACTIVATE => {
+            // Taking the foreground from another process can bounce the
+            // activation (inactive, then active again) right after show().
+            // Only close once the Finder is still inactive a moment later.
             if super::loword(wparam) == 0 {
-                close();
+                SetTimer(h, TIMER_DEACTIVATE, DEACTIVATE_GRACE_MS, None);
+            } else {
+                KillTimer(h, TIMER_DEACTIVATE);
             }
             None
         }
