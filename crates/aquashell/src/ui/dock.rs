@@ -1099,11 +1099,21 @@ fn update_glass(st: &mut State, g: &Geometry, shelf: Option<DRect>) {
         return;
     };
     let (x, y, w, h) = g.frame.to_screen(shelf);
+    // Windows 11 ignores the window region for the blur and only clips it
+    // to DWM's own (small) rounded corners: shrink the carrier until those
+    // fit inside the shelf's big corners, or its blur and tint would show
+    // as a dark rectangle around the shelf. The shelf's own tint and rim
+    // cover the thin unblurred band along the edge.
+    let inset = if os::is_windows_11() {
+        super::glass::carrier_inset(g.radius, crate::dwm::ROUND_CORNER_RADIUS * g.scale)
+    } else {
+        0.0
+    };
     let full = [
-        x.round() as i32,
-        y.round() as i32,
-        (x + w).round() as i32,
-        (y + h).round() as i32,
+        (x + inset).round() as i32,
+        (y + inset).round() as i32,
+        (x + w - inset).round() as i32,
+        (y + h - inset).round() as i32,
     ];
     let clip = [
         full[0].max(g.win.left),
@@ -1147,7 +1157,7 @@ fn update_glass(st: &mut State, g: &Geometry, shelf: Option<DRect>) {
             region[1],
             region[2],
             region[3],
-            (g.radius - 1.0).max(0.0).round() as i32,
+            (g.radius - inset - 1.0).max(0.0).round() as i32,
         );
     }
     let flags = SWP_NOACTIVATE
@@ -1381,6 +1391,8 @@ pub fn create() {
     };
     if g.is_null() {
         log::warn!("could not create the dock glass window - the dock will not be blurred");
+    } else {
+        super::glass::round_corners(g, true);
     }
     GLASS.with(|s| s.set(g));
     let class = super::register_class(CLASS, Some(wndproc));

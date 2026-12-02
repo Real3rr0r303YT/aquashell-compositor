@@ -33,6 +33,10 @@ const DWMWA_BORDER_COLOR: u32 = 34;
 
 /// Resets a DWM color attribute to the system default.
 pub const COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
+/// `DWMWA_COLOR_NONE`: no border at all.
+pub const COLOR_NONE: u32 = 0xFFFF_FFFE;
+/// Radius (at 96 DPI) of `DWMWCP_ROUND` corners on Windows 11.
+pub const ROUND_CORNER_RADIUS: f32 = 8.0;
 
 fn set_u32(hwnd: HWND, attr: u32, value: u32) -> bool {
     let hr = unsafe {
