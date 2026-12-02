@@ -45,6 +45,7 @@ const SYSTEM_CLASSES: &[&str] = &[
     "Credential Dialog Xaml Host",     // Windows Hello / credential prompts
     "#32768",                          // menus
     "LockScreenBackstopFrame",
+    "Shell_SystemDialog", // system prompts, e.g. "Location is turned off"
 ];
 
 /// Processes that host system-critical UI.
@@ -63,6 +64,7 @@ const SYSTEM_PROCESSES: &[&str] = &[
     "textinputhost.exe",
     "screenclippinghost.exe",
     "widgets.exe",
+    "pickerhost.exe", // hosts system dialogs and pickers
     "aquashell.exe",
 ];
 
@@ -130,6 +132,8 @@ mod tests {
         assert!(is_system_window("Shell_TrayWnd", "explorer.exe"));
         assert!(is_system_window("Whatever", "Taskmgr.exe"));
         assert!(is_system_window("AquaShell.Dock", "x.exe"));
+        assert!(is_system_window("Shell_SystemDialog", "PickerHost.exe"));
+        assert!(is_system_window("", "pickerhost.exe"));
         // Regular File Explorer windows stay manageable.
         assert!(!is_system_window("CabinetWClass", "explorer.exe"));
     }

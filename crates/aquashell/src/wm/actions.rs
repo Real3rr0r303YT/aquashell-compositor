@@ -229,10 +229,6 @@ fn place(hwnd: HWND, rc: &RECT) {
     }
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
 fn lerp(a: i32, b: i32, t: f32) -> i32 {
     a + ((b - a) as f32 * t).round() as i32
 }
@@ -271,7 +267,7 @@ pub fn tick() {
             .map(|an| {
                 let t = (now - an.start).as_secs_f32() / an.duration.as_secs_f32();
                 let done = t >= 1.0;
-                let e = ease_out_cubic(t.min(1.0));
+                let e = crate::ui::ease(t.min(1.0));
                 let rc = RECT {
                     left: lerp(an.from.left, an.to.left, e),
                     top: lerp(an.from.top, an.to.top, e),
@@ -303,11 +299,5 @@ mod tests {
         let r = target_rect(WmAction::SnapRight, work, work).unwrap();
         assert!(l.right <= r.left);
         assert_eq!(rect_h(&l), rect_h(&r));
-    }
-
-    #[test]
-    fn easing_bounds() {
-        assert_eq!(ease_out_cubic(0.0), 0.0);
-        assert_eq!(ease_out_cubic(1.0), 1.0);
     }
 }

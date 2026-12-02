@@ -1,4 +1,4 @@
-// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
+﻿// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
 // Copyright (C) 2026 Real3rr0r303YT
 //
 // This program is free software: you can redistribute it and/or modify
@@ -22,17 +22,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod apps;
 mod clock;
 mod config;
 mod dwm;
 mod hotkeys;
 mod ipc;
 mod logger;
+mod monitors;
 mod os;
 mod safety;
+mod startmenu;
+mod sys;
 mod taskbar;
 mod ui;
 mod wm;
+mod workarea;
 
 use std::path::PathBuf;
 
@@ -53,7 +58,7 @@ fn print_help() {
     println!("OPTIONS:");
     println!("    -c, --config <FILE>    Use a specific aquashell.toml");
     println!(
-        "        --restore-taskbar  Show the native taskbar again (emergency helper) and exit"
+        "        --restore-taskbar  Restore the native taskbar, auto-hide setting and work areas, then exit"
     );
     println!("    -h, --help             Print this help");
     println!("    -V, --version          Print the version");
@@ -101,8 +106,9 @@ fn main() {
             }
             "--restore-taskbar" => {
                 attach_console();
-                taskbar::force_restore();
-                println!("Native taskbar restored.");
+                for line in taskbar::restore_standalone() {
+                    println!("{line}");
+                }
                 return;
             }
             "--watchdog" => {
@@ -110,6 +116,13 @@ fn main() {
                 // main process' log file is not touched.
                 let pid = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or(0);
                 std::process::exit(safety::run_watchdog(pid));
+            }
+            "--restart-after" => {
+                // Internal: "Restart Shell" waits for the old instance.
+                i += 1;
+                if let Some(pid) = args.get(i).and_then(|p| p.parse().ok()) {
+                    sys::power::wait_for_previous(pid);
+                }
             }
             "-c" | "--config" => {
                 i += 1;
