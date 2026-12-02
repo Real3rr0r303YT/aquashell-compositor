@@ -414,8 +414,42 @@ pub fn reset_styles() {
 // Queries
 // ---------------------------------------------------------------------------
 
+/// A UWP frame is often shown before the app's own window is attached to
+/// it, so it was first seen as "ApplicationFrameHost". Retry those until
+/// the real app process is known.
+fn resolve_frames() {
+    let changed = REG.with(|r| {
+        let Ok(mut reg) = r.try_borrow_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for (key, w) in reg.windows.iter_mut() {
+            if w.class != "ApplicationFrameWindow" || w.exe_name != "applicationframehost.exe" {
+                continue;
+            }
+            let pid = resolve_pid(*key as HWND, &w.class, w.pid);
+            if pid == w.pid {
+                continue;
+            }
+            let Some(path) = os::process_path(pid) else {
+                continue;
+            };
+            w.pid = pid;
+            w.exe_name = os::file_name(&path).to_ascii_lowercase();
+            w.exe_path = Some(path);
+            changed = true;
+        }
+        changed
+    });
+    if changed {
+        crate::ui::dock::schedule_refresh();
+        crate::ui::topbar::invalidate();
+    }
+}
+
 /// All managed windows, most recently focused first.
 pub fn windows() -> Vec<WinInfo> {
+    resolve_frames();
     REG.with(|r| {
         let reg = r.borrow();
         reg.mru
@@ -427,6 +461,7 @@ pub fn windows() -> Vec<WinInfo> {
 
 /// The focused managed window, if any.
 pub fn foreground() -> Option<WinInfo> {
+    resolve_frames();
     REG.with(|r| {
         let reg = r.borrow();
         reg.windows.get(&reg.foreground).cloned()
