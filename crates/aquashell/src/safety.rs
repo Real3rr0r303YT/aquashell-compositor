@@ -52,10 +52,18 @@ pub fn install_panic_hook() {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         log::error!("PANIC: {info}");
-        crate::taskbar::restore();
+        restore_everything();
         log::logger().flush();
         previous(info);
     }));
+}
+
+/// Puts back everything AquaShell changes in the system: native Start menu
+/// (keyboard hook removed), taskbars, auto-hide state and work areas.
+/// Non-blocking and safe from any thread, including the panic hook.
+pub fn restore_everything() {
+    crate::startmenu::shutdown();
+    crate::taskbar::restore();
 }
 
 /// Runs `f`, catching panics so a bug in one UI callback cannot take the
@@ -74,7 +82,7 @@ unsafe extern "system" fn console_handler(ctrl_type: u32) -> i32 {
     // CTRL_C, CTRL_BREAK, CTRL_CLOSE, CTRL_LOGOFF, CTRL_SHUTDOWN: always
     // restore the taskbar first (it's thread-safe), then ask the UI thread to quit.
     log::info!("console control event {ctrl_type}, shutting down");
-    crate::taskbar::restore();
+    restore_everything();
     let hwnd = CORE_HWND.load(Ordering::SeqCst);
     if hwnd != 0 {
         PostMessageW(hwnd as _, WM_CLOSE, 0, 0);
@@ -136,19 +144,22 @@ pub fn spawn_watchdog() {
 /// Body of the watchdog process: wait until `pid` exits, then restore the
 /// taskbar if it was left hidden.
 pub fn run_watchdog(pid: u32) -> i32 {
+    crate::monitors::ensure_dpi_aware();
     unsafe {
         let h = OpenProcess(SYNCHRONIZE, 0, pid);
-        if h.is_null() {
-            // Parent already gone.
-            crate::taskbar::restore();
-            return 0;
+        if !h.is_null() {
+            WaitForSingleObject(h, INFINITE);
+            CloseHandle(h);
         }
-        WaitForSingleObject(h, INFINITE);
-        CloseHandle(h);
     }
-    if crate::taskbar::has_stale_marker() {
-        log::warn!("AquaShell (pid {pid}) exited without cleanup - restoring taskbar");
-        crate::taskbar::restore();
+    // Only restore what *our* parent left behind: a newer instance may
+    // already have written its own marker.
+    match crate::taskbar::marker_pid() {
+        Some(owner) if owner == pid || owner == 0 => {
+            log::warn!("AquaShell (pid {pid}) exited without cleanup - restoring taskbar");
+            crate::taskbar::restore();
+        }
+        _ => {}
     }
     0
 }
