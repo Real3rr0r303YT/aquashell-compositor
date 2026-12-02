@@ -84,9 +84,9 @@ AquaShell is written in Rust against the Win32 API. There is no Electron and no 
 
 | | |
 | --- | --- |
-| `aquashell.exe` | ≈ 1.3 MB (v0.2 release build) |
-| `aquashellctl.exe` | ≈ 0.3 MB (v0.2 release build) |
-| Memory | RAM_PLACEHOLDER |
+| `aquashell.exe` | ≈ 1.9 MB (v0.3 release build) |
+| `aquashellctl.exe` | ≈ 0.3 MB (v0.3 release build) |
+| Memory | ≈ 63 MB working set (≈ 28 MB private) with the Applications Finder open, plus a ≈ 9 MB watchdog process (measured on Windows 11, 1920×1080) |
 
 ## Requirements
 
