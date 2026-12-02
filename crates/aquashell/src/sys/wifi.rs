@@ -171,7 +171,7 @@ pub fn describe_state(s: &WifiState) -> String {
         }
         if s.location_blocked {
             lines.push(format!(
-                "Network names are hidden by Windows: turn on Location Services ({LOCATION_SETTINGS})"
+                "Nearby networks are hidden by Windows while Location Services are off ({LOCATION_SETTINGS})"
             ));
         } else {
             let known = s.networks.iter().filter(|n| n.known).count();
@@ -445,14 +445,26 @@ pub fn query() -> WifiState {
     if !power {
         return state;
     }
+    if crate::os::location_denied() {
+        // Asking for SSIDs now would only make Windows pop up its modal
+        // "Location is turned off" dialog over the whole desktop. The
+        // network list manager still knows the profile name (= SSID) and
+        // the signal bars of the current connection without location.
+        state.location_blocked = true;
+        if *connected {
+            state.connected = Some(connection_profile().unwrap_or((String::new(), 100)));
+        }
+        return state;
+    }
     if *connected {
         state.connected = match client.current(guid) {
             Ok(c) => Some(c),
             Err(rc) => {
                 state.location_blocked |= rc == ERROR_ACCESS_DENIED;
-                // Connected, but the details are hidden: show a full fan
-                // rather than inventing a weak signal.
-                Some((String::new(), 100))
+                // Connected, but the details are hidden: ask the network
+                // list manager, else show a full fan rather than inventing
+                // a weak signal.
+                Some(connection_profile().unwrap_or((String::new(), 100)))
             }
         };
     }
@@ -469,8 +481,48 @@ pub fn query() -> WifiState {
     state
 }
 
+/// Signal quality (0..=100) from the 0..=5 signal bars Windows reports.
+pub fn signal_from_bars(bars: u8) -> u8 {
+    (bars.min(5) * 20).max(1)
+}
+
+/// Name and signal of the current Wi-Fi connection from the network list
+/// manager (WinRT `NetworkInformation`). It needs no location access: the
+/// profile name is what Windows shows in its own network flyout, which is
+/// the SSID unless the user renamed the profile.
+fn connection_profile() -> Option<(String, u8)> {
+    use windows::Networking::Connectivity::NetworkInformation;
+    let profiles = NetworkInformation::GetConnectionProfiles().ok()?;
+    let internet = NetworkInformation::GetInternetConnectionProfile()
+        .ok()
+        .and_then(|p| p.ProfileName().ok());
+    let mut best: Option<(String, u8)> = None;
+    for i in 0..profiles.Size().ok()? {
+        let Ok(p) = profiles.GetAt(i) else { continue };
+        if !p.IsWlanConnectionProfile().unwrap_or(false) {
+            continue;
+        }
+        let Ok(name) = p.ProfileName() else { continue };
+        let bars = p
+            .GetSignalBars()
+            .ok()
+            .and_then(|b| b.Value().ok())
+            .unwrap_or(5);
+        let entry = (name.to_string(), signal_from_bars(bars));
+        // Prefer the profile that carries the internet connection.
+        if internet.as_ref() == Some(&name) {
+            return Some(entry);
+        }
+        best.get_or_insert(entry);
+    }
+    best
+}
+
 /// Requests a background scan on every adapter (results arrive later).
 pub fn scan() {
+    if crate::os::location_denied() {
+        return; // the results would be hidden anyway
+    }
     let Some(client) = Client::open() else { return };
     for (guid, _, _) in client.interfaces() {
         unsafe {
@@ -534,6 +586,9 @@ pub fn set_power(on: bool) -> Result<(), String> {
 
 /// Connects to a network that has a saved profile.
 pub fn connect(ssid: &str) -> Result<(), String> {
+    if crate::os::location_denied() {
+        return Err(access_error(ERROR_ACCESS_DENIED));
+    }
     let client = Client::open().ok_or("the WLAN service is not available")?;
     for (guid, _, _) in client.interfaces() {
         let nets = merge_networks(client.networks(&guid).map_err(access_error)?);
@@ -637,7 +692,7 @@ mod tests {
         };
         assert_eq!(
             describe_state(&hidden),
-            "Wi-Fi: on, connected\nNetwork names are hidden by Windows: turn on Location Services (ms-settings:privacy-location)"
+            "Wi-Fi: on, connected\nNearby networks are hidden by Windows while Location Services are off (ms-settings:privacy-location)"
         );
     }
 }
