@@ -1,4 +1,4 @@
-; AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
+﻿; AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
 ; Copyright (C) 2026 Real3rr0r303YT
 ;
 ; This program is free software: you can redistribute it and/or modify
@@ -20,13 +20,14 @@
 ;   %LocalAppData%\Programs\AquaShell\  aquashell.exe, aquashellctl.exe,
 ;                                       config\aquashell.toml, LICENSE, README.md
 ;   User PATH                           + the install folder
-;   Start menu (this user)              AquaShell, Restore Windows Explorer,
-;                                       AquaShell Setup Wizard, Uninstall
+;   Start menu (this user)              AquaShell, AquaShell Settings, Restore
+;                                       Windows Explorer, AquaShell Setup
+;                                       Wizard, Uninstall
 ; The uninstaller quits AquaShell, restores the taskbar and removes the
 ; per-user HKCU Winlogon Shell value before any file is deleted.
 ;
 ; Build (from the repository root, after `cargo build --release`):
-;   ISCC.exe /DAppVersion=0.4.0 installer\aquashell.iss
+;   ISCC.exe /DAppVersion=0.5.0 installer\aquashell.iss
 ; Output: dist\aquashell-setup.exe
 
 #ifndef AppVersion
@@ -85,6 +86,8 @@ english.RestoreExplorer=Restore Windows Explorer
 german.RestoreExplorer=Windows Explorer wiederherstellen
 english.SetupWizard=AquaShell Setup Wizard
 german.SetupWizard=AquaShell Einrichtungsassistent
+english.Settings=AquaShell Settings
+german.Settings=AquaShell-Einstellungen
 english.StartNow=Start AquaShell now
 german.StartNow=AquaShell jetzt starten
 english.DesktopIcon=Create a desktop shortcut
@@ -104,6 +107,7 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 ; Start menu entries are what Windows Search finds when you type "AquaShell".
 Name: "{userprograms}\AquaShell\AquaShell"; Filename: "{app}\aquashell.exe"; WorkingDir: "{app}"; Comment: "{#AppName} - {#Credit}"
 Name: "{userprograms}\AquaShell\{cm:RestoreExplorer}"; Filename: "{app}\aquashell.exe"; Parameters: "--restore-explorer"; WorkingDir: "{app}"; Comment: "Make Explorer your shell again and restore the taskbar"
+Name: "{userprograms}\AquaShell\{cm:Settings}"; Filename: "{app}\aquashell.exe"; Parameters: "--settings"; WorkingDir: "{app}"; Comment: "Appearance, dock, top bar, language and mode"
 Name: "{userprograms}\AquaShell\{cm:SetupWizard}"; Filename: "{app}\aquashell.exe"; Parameters: "--setup"; WorkingDir: "{app}"; Comment: "Language and mode"
 Name: "{userprograms}\AquaShell\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\AquaShell"; Filename: "{app}\aquashell.exe"; WorkingDir: "{app}"; Tasks: desktopicon

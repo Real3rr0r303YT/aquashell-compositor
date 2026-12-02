@@ -398,6 +398,50 @@ pub fn engine_running() -> bool {
 // Glass sampling
 // ---------------------------------------------------------------------------
 
+/// A small opaque ARGB copy of an image file, cropped to fill `w` x `h`
+/// (used for the blurred lock-screen background).
+pub fn thumbnail(path: &Path, w: u32, h: u32) -> Option<Vec<u32>> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    unsafe {
+        let mut token = 0usize;
+        let mut input: GdiplusStartupInput = std::mem::zeroed();
+        input.GdiplusVersion = 1;
+        if GdiplusStartup(&mut token, &input, std::ptr::null_mut()) != 0 {
+            return None;
+        }
+        let mut bmp: *mut GpBitmap = std::ptr::null_mut();
+        let name = wide(&path.to_string_lossy());
+        let mut out = None;
+        if GdipCreateBitmapFromFile(name.as_ptr(), &mut bmp) == 0 && !bmp.is_null() {
+            let (mut iw, mut ih) = (0u32, 0u32);
+            GdipGetImageWidth(bmp as _, &mut iw);
+            GdipGetImageHeight(bmp as _, &mut ih);
+            if iw > 0 && ih > 0 {
+                // Cover: scale so the image fills the target, crop the rest.
+                let scale = (w as f32 / iw as f32).max(h as f32 / ih as f32);
+                let (cw, ch) = (w as f32 / scale, h as f32 / scale);
+                let (ox, oy) = ((iw as f32 - cw) / 2.0, (ih as f32 - ch) / 2.0);
+                let mut px = Vec::with_capacity((w * h) as usize);
+                for y in 0..h {
+                    for x in 0..w {
+                        let sx = (ox + (x as f32 + 0.5) * cw / w as f32) as i32;
+                        let sy = (oy + (y as f32 + 0.5) * ch / h as f32) as i32;
+                        let mut argb = 0u32;
+                        GdipBitmapGetPixel(bmp, sx, sy, &mut argb);
+                        px.push(argb | 0xFF00_0000);
+                    }
+                }
+                out = Some(px);
+            }
+            GdipDisposeImage(bmp as _);
+        }
+        GdiplusShutdown(token);
+        out
+    }
+}
+
 /// Average color of an image file (GDI+; PNG, JPEG, BMP, GIF).
 fn sample_file(path: &Path) -> Option<Sample> {
     unsafe {

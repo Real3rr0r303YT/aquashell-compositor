@@ -8,12 +8,14 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**[Download for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe)** · [All releases](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest) ·
-[Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
+**[Download v0.5.0 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
+[Changelog](CHANGELOG.md) · [Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
 
-[Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT)
+[Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT) · [Buy Me a Coffee](https://buymeacoffee.com/3rr0r303YT)
 
-![AquaShell running on a Windows desktop: a glass menu bar along the top edge and a floating glass dock at the bottom](docs/assets/aquashell-preview.png)
+![AquaShell 0.5 on Windows 11: the glass menu bar, the dock with AquaShell's squircle icons and the AquaShell Settings window](docs/assets/aquashell-desktop.png)
+
+![Left: the Applications Finder, a paged grid of every installed app. Right: the AquaShell lock screen with clock, avatar, password field and power buttons](docs/assets/aquashell-finder-lockscreen.png)
 
 ## Contents
 
@@ -37,8 +39,11 @@ app launcher, configured from one TOML file.
 ### Top bar and Control Center
 
 - A glass menu bar in the style of macOS Tahoe.
-- **AquaShell menu:** About, Settings / Edit Config, Reload, Applications Finder, Sleep, Lock, Restart Shell,
-  Support and Quit.
+- **AquaShell menu:** About AquaShell, AquaShell Settings…, Setup Wizard…, Applications Finder, wallpaper
+  pickers, Sleep, Restart…, Shut Down…, Lock Screen, Log Out…, Restart AquaShell, Support and Quit.
+- **Power actions** ask first, like macOS: a glass card counts down from 60 seconds and then restarts, shuts down
+  or logs out. AquaShell enables `SeShutdownPrivilege` for the call (`ExitWindowsEx`) and restores the taskbar
+  and Start menu before Windows goes down.
 - The focused app's name in bold, followed by File, Edit, View, Window and Help menus that send the app's real
   keyboard shortcuts.
 - On the right: Wi-Fi (SSID, network list, on/off), Bluetooth (radio, devices), volume, battery, Spotlight,
@@ -53,6 +58,34 @@ app launcher, configured from one TOML file.
 - Smooth magnification, running indicators, recent apps and optional auto-hide.
 - Recycle Bin at the end of the dock, showing whether it is empty or full; empty it from its menu.
 - Right-click an app: Keep in Dock, Remove from Dock, New Window, Quit.
+- **AquaShell icons** (`[icons] builtin_set`, on by default): original squircle artwork with depth gradients,
+  a light edge and soft shadows for Windows' own apps: File Explorer, Edge, Terminal / PowerShell / Command
+  Prompt, Settings, Media Player, Photos, Mail and Outlook, Notepad and Sticky Notes, Calculator, Microsoft Store
+  and the Recycle Bin (empty and full). They are drawn as vectors at the exact size, so they stay sharp from
+  100 % to 200 % scaling. Other apps keep their own icons, optionally on squircle plates (`plates = true`).
+
+### AquaShell Settings
+
+- *AquaShell Settings…* in the AquaShell menu (or `aquashellctl settings`, `aquashell --settings`) opens a
+  System Settings style window. Every change is written to `aquashell.toml` and applied at once.
+- **General:** language, mode (overlay or replace Explorer), start at sign-in (per-user `Run` key), hide the
+  taskbar, lock screen on start, Setup Wizard, and the creator and support links.
+- **Appearance & Wallpaper:** Auto / Light / Dark / Clear, glass blur, reduced transparency, icon style
+  (Standard / Clear / Tinted / Dark), AquaShell icons, squircle plates, *Choose Image…* and *Wallpaper Engine
+  Scene…*.
+- **Dock & Top Bar:** dock position, icon size, magnification, spacing and corner radius sliders, auto-hide,
+  top bar modules, Windows key → Applications Finder, *Reset to Defaults* (the old file is kept as
+  `aquashell.toml.bak`) and *Open TOML*.
+
+### Lock screen
+
+- `aquashell --lock` or `aquashellctl lock` shows a full-screen lock screen on every monitor: the blurred
+  wallpaper, a large clock and date, your avatar and account name, a password field, Sleep / Restart / Shut Down
+  and the creator credit. With `lock_on_start = true` it also appears when AquaShell starts as your shell.
+- The password is checked with `LogonUserW` on a worker thread and wiped from memory after every attempt.
+- It is a privacy screen in front of your desktop, not a replacement for the Windows lock: Ctrl+Alt+Del still
+  reaches Windows, and *Lock Screen* / Win+L keep using the real Windows lock. Accounts that sign in with a PIN
+  or Windows Hello use the *Windows sign-in* link, which hands over to the Windows lock screen.
 
 ### Applications Finder
 
@@ -81,6 +114,17 @@ app launcher, configured from one TOML file.
     `HKLM`, so other accounts keep Explorer. Undo it with *Restore Windows Explorer* (Start menu or AquaShell
     menu), `aquashellctl shell restore-explorer` or `aquashell --restore-explorer`. The last two also work from
     Task Manager (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> → *Run new task*) and without a running AquaShell.
+- Without Explorer, AquaShell also owns the desktop: it draws the Windows wallpaper on every monitor and offers a
+  desktop menu on right-click (New Folder, Change Wallpaper…, AquaShell Settings…, Applications Finder, Open
+  Terminal, Open File Explorer, Lock Screen, Restart…, Shut Down…). Files and folders open through
+  `ShellExecuteExW`. Wallpaper Engine renders into Explorer's desktop, so in this mode the static wallpaper is
+  shown.
+- **Anti-brick safety net** for shell mode:
+  - <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> makes Explorer your shell again, starts it
+    and quits AquaShell.
+  - `aquashell --restore-explorer` and the Start menu entry *Restore Windows Explorer*.
+  - A watchdog process: if AquaShell crashes or is killed while it is your shell (and Windows is not shutting
+    down), it removes the `HKCU` Shell value and starts `explorer.exe`.
 
 ### Wallpaper
 
@@ -109,9 +153,9 @@ AquaShell is written in Rust against the Win32 API. There is no Electron and no 
 
 | | |
 | --- | --- |
-| `aquashell.exe` | ≈ 1.9 MB (v0.3 release build) |
-| `aquashellctl.exe` | ≈ 0.3 MB (v0.3 release build) |
-| Memory | ≈ 63 MB working set (≈ 28 MB private) with the Applications Finder open, plus a ≈ 9 MB watchdog process (measured on Windows 11, 1920×1080) |
+| `aquashell.exe` | ≈ 2.3 MB (v0.5 release build) |
+| `aquashellctl.exe` | ≈ 0.4 MB (v0.5 release build) |
+| Memory | ≈ 63 MB working set (≈ 28 MB private) with the Applications Finder open, plus a ≈ 9 MB watchdog process (measured with v0.3 on Windows 11, 1920×1080) |
 
 ## Requirements
 
@@ -133,7 +177,7 @@ To build from source:
 2. Run it. It installs for your account only, without administrator rights:
    - `aquashell.exe`, `aquashellctl.exe` and `config\aquashell.toml` go to `%LocalAppData%\Programs\AquaShell\`.
    - That folder is added to your user `PATH`, so `aquashellctl` works in any new terminal.
-   - Start menu entries *AquaShell*, *Restore Windows Explorer* and *AquaShell Setup Wizard* are created, so
+   - Start menu entries *AquaShell*, *AquaShell Settings*, *Restore Windows Explorer* and *AquaShell Setup Wizard* are created, so
      pressing the Windows key and typing "AquaShell" finds it.
 3. Start AquaShell and follow the setup: language, then overlay or shell mode.
 
@@ -166,7 +210,7 @@ On first start AquaShell writes its configuration to `%APPDATA%\AquaShell\aquash
 `aquashell.exe` accepts these options:
 
 ```text
-aquashell [--config <FILE>] [--setup] [--restore-taskbar] [--restore-explorer] [--help] [--version] [--about]
+aquashell [--config <FILE>] [--setup] [--settings] [--lock] [--restore-taskbar] [--restore-explorer] [--help] [--version] [--about]
 ```
 
 To start AquaShell with Windows, put a shortcut to `aquashell.exe` into `shell:startup`.
@@ -191,6 +235,7 @@ If something still looks wrong:
 | Method | What to do |
 | --- | --- |
 | Hotkey | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd> |
+| Explorer as shell again (hotkey) | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
 | CLI | `aquashellctl emergency-restore` |
 | Without a running AquaShell | `aquashell --restore-taskbar` |
 | Explorer as shell again | Start menu → *Restore Windows Explorer*, `aquashellctl shell restore-explorer` or `aquashell --restore-explorer` (also from Task Manager → *Run new task*) |
@@ -214,6 +259,7 @@ automatic. The tables below list every key with its default; the commented refer
 | `language` | `"en"` | UI language: `"en"` (English) or `"de"` (Deutsch). |
 | `mode` | `"overlay"` | `"overlay"` keeps Explorer; `"replace_shell"` makes AquaShell this user's shell (HKCU only) from the next sign-in. |
 | `setup_done` | `false` | The setup wizard opens on start while this is `false`. |
+| `lock_on_start` | `false` | Show the AquaShell lock screen when AquaShell starts as your shell. |
 | `hide_taskbar` | `false` | Hide the native taskbar while AquaShell runs. Always restored on exit, crash or kill. |
 | `intercept_start_menu` | `false` | A lone press of the Windows key opens the Applications Finder instead of Start. |
 | `intercept_ctrl_esc` | `true` | Also replace Ctrl+Esc (the other Start menu shortcut). |
@@ -242,6 +288,7 @@ automatic. The tables below list every key with its default; the commented refer
 | --- | --- | --- |
 | `style` | `"standard"` | `"standard"`, `"clear"` (frosted), `"tinted"` (accent-colored) or `"dark"`. |
 | `plates` | `false` | Uniform rounded "squircle" plates behind every icon. |
+| `builtin_set` | `true` | AquaShell's own squircle icons for Windows' built-in apps and the Recycle Bin. |
 
 ### `[wallpaper]`
 
@@ -431,6 +478,9 @@ Defaults from `[keybindings]`. Each one can be changed or disabled.
 | `reload_config` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Reload the configuration |
 | `safe_exit` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> | Quit and restore everything |
 | `emergency_restore` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd> | Bring back taskbar, work area and Start menu now |
+| `restore_explorer` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | Make Explorer your shell again (HKCU), start it and quit AquaShell |
+
+While the lock screen is shown, only `safe_exit`, `emergency_restore` and `restore_explorer` are active.
 
 <kbd>Alt</kbd>+<kbd>Space</kbd> replaces the window system menu shortcut while AquaShell runs (like PowerToys
 Run). Set `launcher = ""` or choose another key if you need it.
@@ -472,6 +522,9 @@ aquashellctl --help | --version | --about
 | `wallpaper` | wallpaper set <image> \| engine <project.json or id> \| clear \| status |
 | `setup` | Open the setup wizard (language and mode) |
 | `shell` | shell status \| replace \| restore-explorer (per-user, HKCU only; works without a running AquaShell) |
+| `settings` | Open the AquaShell Settings window |
+| `lock` | Show the AquaShell lock screen |
+| `power` | power restart \| shutdown \| logout (asks first, 60 s countdown) |
 | `quit` | Exit AquaShell safely and restore the taskbar |
 
 Window commands act on the focused window. When typed into a terminal, that is the terminal itself, so they
@@ -497,7 +550,7 @@ Modules of `crates/aquashell/src`:
 | `main.rs` | Command-line flags, startup, single instance |
 | `app.rs` | Core window, message loop, command dispatch, live reload, shutdown |
 | `config.rs` | TOML schema, defaults, validation |
-| `safety.rs` | Panic hook, console handler, watchdog process, instance lock |
+| `safety.rs` | Panic hook, console handler, watchdog process (taskbar restore, Explorer hand-back in shell mode), instance lock |
 | `taskbar.rs` | Hiding and reliably restoring the native taskbar |
 | `startmenu.rs` | Optional Start menu replacement (lone Win key) |
 | `apps.rs` | Catalog of installed desktop and Store apps |
@@ -508,7 +561,7 @@ Modules of `crates/aquashell/src`:
 | `logger.rs`, `os.rs` | Logging and small Win32 helpers |
 | `sys/` | Wi-Fi, Bluetooth, audio and display status on worker threads |
 | `wm/` | Window tracking, filters, rules, actions and animation |
-| `ui/` | Top bar, dock, Finder, launcher, Control Center, popovers, About card, glass, icons and the software renderer |
+| `ui/` | Top bar, dock, Finder, launcher, Control Center, Settings, lock screen, shell-mode desktop, power confirmation, popovers, About card, setup wizard, glass, icons and artwork, and the software renderer |
 
 **Stack:** Rust with [`windows-sys`](https://crates.io/crates/windows-sys) for Win32, DWM and Shell APIs, and
 `serde` + `toml` for the configuration.

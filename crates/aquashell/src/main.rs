@@ -67,6 +67,8 @@ fn print_help() {
         "        --restore-explorer Make Explorer this user's shell again (removes the HKCU Shell value), start it, then exit"
     );
     println!("        --setup            Open the setup wizard (language and mode)");
+    println!("        --settings         Open AquaShell Settings in the running instance");
+    println!("        --lock             Show the AquaShell lock screen");
     println!("    -h, --help             Print this help");
     println!("    -V, --version          Print the version");
     println!("        --about            Print license and project information");
@@ -145,6 +147,18 @@ fn main() {
                     return;
                 }
                 app::FORCE_SETUP.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            "--lock" => {
+                if send_to_running("lock") {
+                    return;
+                }
+                app::FORCE_LOCK.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            "--settings" => {
+                if send_to_running("settings") {
+                    return;
+                }
+                app::FORCE_SETTINGS.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             "--restore-taskbar" => {
                 attach_console();

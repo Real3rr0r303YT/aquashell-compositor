@@ -32,6 +32,10 @@ mode = "overlay"
 # The setup wizard (language and mode) opens while this is false.
 # Open it again any time: AquaShell menu > Setup Wizard…, `aquashell --setup`.
 setup_done = false
+# Show the AquaShell lock screen when AquaShell starts as your shell
+# (mode = "replace_shell"). It is a privacy screen in front of your
+# desktop; Win+L and "Lock Screen" still use the real Windows lock.
+lock_on_start = false
 
 # Hide the native Windows taskbar while AquaShell runs. It is ALWAYS
 # restored on exit, on crash and even when the process is killed.
@@ -85,6 +89,10 @@ icon_style = "standard"
 style = "standard"
 # Uniform rounded "squircle" plates behind every icon (Tahoe look).
 plates = false
+# AquaShell's own squircle icons for Windows' built-in apps: File Explorer,
+# Edge, Terminal, Settings, Media Player, Photos, Mail, Notepad,
+# Calculator, Microsoft Store and the Recycle Bin.
+builtin_set = true
 
 # ─── Wallpaper ──────────────────────────────────────────────────────────────
 # Also available from the AquaShell menu, the Control Center and the CLI:
@@ -254,6 +262,8 @@ reload_config = "ctrl+alt+r"
 safe_exit = "ctrl+alt+shift+q"
 # Emergency: bring back taskbar, work area and Start menu right now.
 emergency_restore = "ctrl+alt+shift+backspace"
+# Anti-brick: make Explorer your shell again (HKCU), start it and quit AquaShell.
+restore_explorer = "ctrl+alt+shift+e"
 control_center = "ctrl+alt+o"
 
 # Free-form bindings, like `bindsym` in i3/sway:

@@ -106,6 +106,8 @@ pub struct General {
     pub mode: String,
     /// The first-run setup wizard has been completed or skipped.
     pub setup_done: bool,
+    /// Show the AquaShell lock screen when AquaShell starts as the shell.
+    pub lock_on_start: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -149,6 +151,9 @@ pub struct Icons {
     pub style: String,
     /// Draw a uniform rounded "squircle" plate behind every icon.
     pub plates: bool,
+    /// Use AquaShell's own squircle artwork for Windows' built-in apps
+    /// (File Explorer, Edge, Terminal, Settings, Calculator, ...).
+    pub builtin_set: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -288,6 +293,8 @@ pub struct Keybindings {
     pub safe_exit: String,
     /// Restores taskbar, work area and Start menu immediately, keeps running.
     pub emergency_restore: String,
+    /// Anti-brick hotkey: Explorer becomes the shell again, AquaShell quits.
+    pub restore_explorer: String,
     pub control_center: String,
 }
 
@@ -338,6 +345,7 @@ impl Default for General {
             language: "en".into(),
             mode: "overlay".into(),
             setup_done: false,
+            lock_on_start: false,
         }
     }
 }
@@ -370,6 +378,7 @@ impl Default for Icons {
         Self {
             style: "standard".into(),
             plates: false,
+            builtin_set: true,
         }
     }
 }
@@ -494,6 +503,7 @@ impl Default for Keybindings {
             reload_config: "ctrl+alt+r".into(),
             safe_exit: "ctrl+alt+shift+q".into(),
             emergency_restore: "ctrl+alt+shift+backspace".into(),
+            restore_explorer: "ctrl+alt+shift+e".into(),
             control_center: "ctrl+alt+o".into(),
         }
     }
@@ -923,6 +933,36 @@ pub fn persist(section: &str, pairs: &[(&str, String)]) -> Result<(), String> {
         };
     }
     Config::parse(&text).map_err(|e| format!("config would be invalid: {e}"))?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    crate::app::reload_config(true);
+    Ok(())
+}
+
+/// Like [`persist`] for one value written as-is (a number or boolean).
+pub fn persist_raw(section: &str, key: &str, raw: &str) -> Result<(), String> {
+    let path = path();
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let text = crate::ui::controlcenter::set_toml_value(&text, &[section], key, raw);
+    Config::parse(&text).map_err(|e| format!("config would be invalid: {e}"))?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    crate::app::reload_config(true);
+    Ok(())
+}
+
+/// Replaces the config file with the defaults, keeping language, mode and
+/// the finished setup. The old file is kept as `aquashell.toml.bak`.
+pub fn reset_to_defaults() -> Result<(), String> {
+    let path = path();
+    let cur = current();
+    if path.exists() {
+        std::fs::copy(&path, path.with_extension("toml.bak")).map_err(|e| e.to_string())?;
+    }
+    let set = crate::ui::controlcenter::set_toml_key;
+    let mut text = DEFAULT_CONFIG.to_string();
+    text = set(&text, &["general"], "language", &cur.general.language);
+    text = set(&text, &["general"], "mode", &cur.general.mode);
+    text = crate::ui::controlcenter::set_toml_value(&text, &["general"], "setup_done", "true");
+    Config::parse(&text).map_err(|e| format!("default config is invalid: {e}"))?;
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     crate::app::reload_config(true);
     Ok(())

@@ -19,8 +19,11 @@
 
 pub mod about;
 pub mod appbar;
+pub mod artwork;
 pub mod canvas;
+pub mod confirm;
 pub mod controlcenter;
+pub mod desktop;
 pub mod dock;
 mod dockmath;
 mod dockpins;
@@ -31,8 +34,11 @@ pub mod glass;
 pub mod glyphs;
 pub mod icons;
 pub mod input;
+pub mod kit;
 pub mod launcher;
+pub mod lockscreen;
 pub mod popover;
+pub mod settings;
 pub mod setup;
 pub mod topbar;
 

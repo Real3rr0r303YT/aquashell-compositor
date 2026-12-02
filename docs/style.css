@@ -236,6 +236,8 @@ kbd {
 .download-note { max-width: 40em; margin: 14px auto 0; color: var(--text-2); font-size: 13px; line-height: 1.5; }
 
 .screenshot { margin: 64px 0 0; }
+.screenshot-inline { margin: 8px 0 56px; }
+.screenshot figcaption { margin-top: 12px; color: var(--text-2); font-size: 13px; text-align: center; }
 .screenshot img {
   display: block;
   width: 100%;

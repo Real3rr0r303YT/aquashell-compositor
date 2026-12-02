@@ -74,6 +74,8 @@ struct Key {
     size: i32,
     style: Style,
     plates: bool,
+    /// Use AquaShell's artwork for Windows' built-in apps.
+    builtin: bool,
     /// Accent as 0xRRGGBB (only relevant for tinted).
     accent: u32,
     dark: bool,
@@ -133,6 +135,7 @@ pub fn get(source: &str, size: i32) -> Option<Arc<Bitmap>> {
         size: size.clamp(8, 256),
         style: Style::from_config(&cfg.icons.style),
         plates: cfg.icons.plates,
+        builtin: cfg.icons.builtin_set,
         accent: theme.accent.colorref(),
         dark: theme.dark,
     };
@@ -375,23 +378,13 @@ fn resize_crop(b: &Bitmap, bx: (i32, i32, i32, i32), m: i32, size: i32) -> Bitma
     resize(b, (x0, y0, x0 + side, y0 + side), size)
 }
 
-fn render(key: &Key) -> Bitmap {
-    let inner = if key.plates {
-        (key.size as f32 * 0.74).round() as i32
-    } else {
-        key.size
-    };
-    let mut icon = load_raw(&key.source, inner);
-    let accent = Rgba::rgb(
-        (key.accent & 0xFF) as u8,
-        ((key.accent >> 8) & 0xFF) as u8,
-        ((key.accent >> 16) & 0xFF) as u8,
-    );
-    match key.style {
+/// Colour treatment of an icon for the configured style.
+fn apply_style(icon: &mut Bitmap, style: Style, accent: Rgba, dark: bool) {
+    match style {
         Style::Standard => {}
         Style::Tinted => icon.map(|c| {
             let l = c.luminance();
-            let base = if key.dark {
+            let base = if dark {
                 Rgba::rgb(20, 22, 28)
             } else {
                 Rgba::rgb(250, 250, 252)
@@ -413,6 +406,31 @@ fn render(key: &Key) -> Bitmap {
             .mix(Rgba::rgb(30, 32, 40).alpha(c.a), (1.0 - l) * 0.25)
         }),
     }
+}
+
+fn render(key: &Key) -> Bitmap {
+    let accent = Rgba::rgb(
+        (key.accent & 0xFF) as u8,
+        ((key.accent >> 8) & 0xFF) as u8,
+        ((key.accent >> 16) & 0xFF) as u8,
+    );
+    if let Some(art) = key
+        .builtin
+        .then(|| super::artwork::for_source(&key.source))
+        .flatten()
+    {
+        // Already a finished squircle: only the colour treatment applies.
+        let mut icon = super::artwork::render(art, key.size, accent);
+        apply_style(&mut icon, key.style, accent, key.dark);
+        return icon;
+    }
+    let inner = if key.plates {
+        (key.size as f32 * 0.74).round() as i32
+    } else {
+        key.size
+    };
+    let mut icon = load_raw(&key.source, inner);
+    apply_style(&mut icon, key.style, accent, key.dark);
     if !key.plates && key.style != Style::Dark {
         return icon;
     }

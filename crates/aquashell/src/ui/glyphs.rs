@@ -103,7 +103,7 @@ pub fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
 }
 
 /// Thick polyline.
-fn polyline(c: &mut Canvas, pts: &[(f32, f32)], width: f32, color: Rgba) {
+pub fn polyline(c: &mut Canvas, pts: &[(f32, f32)], width: f32, color: Rgba) {
     if pts.len() < 2 {
         return;
     }
@@ -335,6 +335,56 @@ pub fn lock(c: &mut Canvas, cx: f32, cy: f32, size: f32, color: Rgba) {
                 (((px - cx).powi(2) + (py - sy).powi(2)).sqrt() - r).abs() - w / 2.0
             }
         },
+    );
+}
+
+/// The IEC power symbol: a ring open at the top with a vertical bar.
+pub fn power(c: &mut Canvas, cx: f32, cy: f32, size: f32, color: Rgba) {
+    let r = size * 0.36;
+    let w = (size * 0.1).max(1.2);
+    let ext = r + w;
+    raster(
+        c,
+        cx - ext,
+        cy - ext - size * 0.12,
+        2.0 * ext,
+        2.0 * ext + size * 0.12,
+        color,
+        |px, py| {
+            let (dx, dy) = (px - cx, py - cy);
+            let ring = ((dx * dx + dy * dy).sqrt() - r).abs() - w / 2.0;
+            // Gap of about 70 degrees at the top of the ring.
+            let ring = if dy < 0.0 && dx.abs() < -dy * 0.75 {
+                f32::MAX
+            } else {
+                ring
+            };
+            let bar = sd_segment(px, py, cx, cy - r - size * 0.08, cx, cy - r * 0.15) - w / 2.0;
+            ring.min(bar)
+        },
+    );
+}
+
+/// A circular arrow (restart).
+pub fn restart(c: &mut Canvas, cx: f32, cy: f32, size: f32, color: Rgba) {
+    let r = size * 0.34;
+    let w = (size * 0.09).max(1.2);
+    // Arc from about 1 o'clock clockwise round to 11 o'clock.
+    let pts: Vec<(f32, f32)> = (0..=28)
+        .map(|i| {
+            let a = (-60.0 + i as f32 * 10.0).to_radians();
+            (cx + r * a.sin(), cy - r * a.cos())
+        })
+        .collect();
+    polyline(c, &pts[..pts.len() - 1], w, color);
+    // Arrow head at the start of the arc, pointing up-left.
+    let (hx, hy) = pts[0];
+    let a = size * 0.16;
+    polyline(
+        c,
+        &[(hx + a * 0.2, hy - a), (hx, hy), (hx + a, hy + a * 0.15)],
+        w,
+        color,
     );
 }
 

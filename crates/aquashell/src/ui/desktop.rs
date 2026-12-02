@@ -1,0 +1,248 @@
+// AquaShell Compositor - a macOS-inspired shell layer for Windows 10 and 11.
+// Copyright (C) 2026 Real3rr0r303YT
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! The desktop when AquaShell is the shell (no Explorer): a bottom-most
+//! window over every monitor that paints the Windows wallpaper and offers
+//! the desktop context menu.
+//!
+//! With Explorer running this window is not created; Explorer's desktop
+//! (and Wallpaper Engine's `WorkerW`) stay in charge. Wallpaper Engine
+//! renders into Explorer's desktop, so in shell mode the static Windows
+//! wallpaper is shown.
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, InvalidateRect, PaintDesktop, PAINTSTRUCT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, SetWindowPos, HWND_BOTTOM,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, WINDOWPOS, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_PAINT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
+use super::popover::{self, Entry};
+use super::HwndSlot;
+use crate::i18n::pick;
+use crate::os;
+use crate::sys::power::{self, PowerAction};
+
+const CLASS: &str = "AquaShell.Desktop";
+
+const CMD_NEW_FOLDER: u32 = 1;
+const CMD_WALLPAPER: u32 = 2;
+const CMD_SETTINGS: u32 = 3;
+const CMD_TERMINAL: u32 = 4;
+const CMD_FILES: u32 = 5;
+const CMD_LOCK: u32 = 6;
+const CMD_RESTART: u32 = 7;
+const CMD_SHUT_DOWN: u32 = 8;
+const CMD_FINDER: u32 = 9;
+
+thread_local! {
+    static HWND_: HwndSlot = const { HwndSlot::new() };
+}
+
+fn hwnd() -> HWND {
+    HWND_.with(|h| h.get())
+}
+
+pub fn exists() -> bool {
+    !hwnd().is_null()
+}
+
+/// Creates the desktop window (once).
+pub fn create() {
+    if exists() {
+        return;
+    }
+    let class = super::register_class(CLASS, Some(wndproc));
+    let h = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            os::wide("AquaShell Desktop").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            super::hinstance(),
+            std::ptr::null(),
+        )
+    };
+    if h.is_null() {
+        log::warn!("cannot create the desktop window");
+        return;
+    }
+    HWND_.with(|s| s.set(h));
+    reposition();
+    log::info!("desktop window created (no Explorer shell)");
+}
+
+fn reposition() {
+    let h = hwnd();
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        SetWindowPos(
+            h,
+            HWND_BOTTOM,
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        InvalidateRect(h, std::ptr::null(), 1);
+    }
+}
+
+/// The user's Desktop folder.
+fn desktop_dir() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default()
+        .join("Desktop")
+}
+
+/// "New folder", "New folder (2)", ... in `dir`, created on disk.
+pub fn new_folder_in(dir: &std::path::Path, base: &str) -> std::io::Result<std::path::PathBuf> {
+    for i in 1..1000 {
+        let name = if i == 1 {
+            base.to_string()
+        } else {
+            format!("{base} ({i})")
+        };
+        let p = dir.join(name);
+        if !p.exists() {
+            std::fs::create_dir_all(&p)?;
+            return Ok(p);
+        }
+    }
+    Err(std::io::Error::other("too many folders with that name"))
+}
+
+fn open_terminal() {
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    if let Some(wt) = os::resolve_exe("wt.exe") {
+        os::shell_open(&wt, Some(&format!("-d \"{home}\"")));
+    } else {
+        os::shell_open("powershell.exe", Some("-NoExit"));
+    }
+}
+
+fn show_menu() {
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p) };
+    let entries = vec![
+        Entry::item(CMD_NEW_FOLDER, pick("New Folder", "Neuer Ordner")),
+        Entry::Separator,
+        Entry::item(
+            CMD_WALLPAPER,
+            pick("Change Wallpaper\u{2026}", "Hintergrundbild ändern\u{2026}"),
+        ),
+        Entry::item(CMD_SETTINGS, "AquaShell Settings\u{2026}"),
+        Entry::Separator,
+        Entry::item(CMD_FINDER, "Applications Finder"),
+        Entry::item(CMD_TERMINAL, pick("Open Terminal", "Terminal öffnen")),
+        Entry::item(
+            CMD_FILES,
+            pick("Open File Explorer", "Datei-Explorer öffnen"),
+        ),
+        Entry::Separator,
+        Entry::item(CMD_LOCK, "Lock Screen"),
+        Entry::item(CMD_RESTART, "Restart\u{2026}"),
+        Entry::item(CMD_SHUT_DOWN, "Shut Down\u{2026}"),
+    ];
+    match popover::popup(&entries, p.x, p.y, false) {
+        Some(CMD_NEW_FOLDER) => {
+            match new_folder_in(&desktop_dir(), pick("New folder", "Neuer Ordner")) {
+                Ok(dir) => {
+                    os::shell_open(&dir.to_string_lossy(), None);
+                }
+                Err(e) => super::topbar::show_status(format!("New Folder: {e}")),
+            }
+        }
+        Some(CMD_WALLPAPER) => crate::wallpaper::pick_image(),
+        Some(CMD_SETTINGS) => super::settings::show(),
+        Some(CMD_FINDER) => super::finder::toggle(),
+        Some(CMD_TERMINAL) => open_terminal(),
+        Some(CMD_FILES) => {
+            // Explorer opens a folder window only: the HKCU Shell value
+            // keeps it from taking over as the shell.
+            os::shell_open(
+                "explorer.exe",
+                Some(&format!("\"{}\"", desktop_dir().display())),
+            );
+        }
+        Some(CMD_LOCK) => power::lock_screen(),
+        Some(CMD_RESTART) => super::confirm::show(PowerAction::Restart),
+        Some(CMD_SHUT_DOWN) => super::confirm::show(PowerAction::ShutDown),
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    crate::safety::guard("desktop", None, || match msg {
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            // Draws the Windows wallpaper (image, fit mode and color).
+            PaintDesktop(dc);
+            EndPaint(h, &ps);
+            Some(0)
+        }
+        WM_ERASEBKGND => Some(1),
+        WM_WINDOWPOSCHANGING => {
+            // Stay at the bottom of the z-order, below every window.
+            let pos = lparam as *mut WINDOWPOS;
+            if !pos.is_null() {
+                (*pos).hwndInsertAfter = HWND_BOTTOM;
+            }
+            None
+        }
+        WM_RBUTTONUP => {
+            show_menu();
+            Some(0)
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            reposition();
+            None
+        }
+        _ => None,
+    })
+    .unwrap_or_else(|| DefWindowProcW(h, msg, wparam, lparam))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_folder_names_are_unique() {
+        let dir = std::env::temp_dir().join(format!("aqs-desktop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = new_folder_in(&dir, "New folder").unwrap();
+        let b = new_folder_in(&dir, "New folder").unwrap();
+        assert!(a.ends_with("New folder"));
+        assert!(b.ends_with("New folder (2)"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -59,6 +59,11 @@ pub fn core_hwnd() -> HWND {
 
 /// Set by `aquashell --setup`: open the setup wizard after start.
 pub static FORCE_SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set by `aquashell --settings` when no instance is running yet.
+pub static FORCE_SETTINGS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Set by `aquashell --lock` when no instance is running yet.
+pub static FORCE_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Creates everything, runs the message loop, cleans up. Returns the exit code.
 pub fn run(config_path: PathBuf) -> i32 {
@@ -114,8 +119,26 @@ pub fn run(config_path: PathBuf) -> i32 {
     crate::wallpaper::apply_config(&cfg, true);
     crate::shellmode::startup_check(&cfg);
     ipc::start();
-    if !cfg.general.setup_done || FORCE_SETUP.load(Ordering::SeqCst) {
+    // AQUASHELL_FORCE_DESKTOP=1 shows the shell-mode desktop next to
+    // Explorer (for testing the desktop menu without replacing the shell).
+    if !aquashell_ipc::shell::explorer_shell_running()
+        || std::env::var_os("AQUASHELL_FORCE_DESKTOP").is_some()
+    {
+        // Running as the shell (or Explorer is gone): own the desktop and
+        // let the watchdog hand the session back to Explorer on a crash.
+        crate::safety::spawn_watchdog();
+        ui::desktop::create();
+    }
+    let lock_now = FORCE_LOCK.load(Ordering::SeqCst)
+        || (cfg.general.lock_on_start
+            && cfg.general.mode == "replace_shell"
+            && !aquashell_ipc::shell::explorer_shell_running());
+    if lock_now {
+        ui::lockscreen::show();
+    } else if !cfg.general.setup_done || FORCE_SETUP.load(Ordering::SeqCst) {
         ui::setup::show();
+    } else if FORCE_SETTINGS.load(Ordering::SeqCst) {
+        ui::settings::show();
     }
     unsafe {
         SetTimer(core, TIMER_CONFIG, 1000, None);
@@ -192,6 +215,7 @@ fn apply_runtime(cfg: &Config) {
     topbar::apply_config();
     dock::apply_config();
     finder::refresh_theme();
+    ui::settings::on_config_changed();
     launcher::refresh_theme();
     unsafe { SetTimer(core_hwnd(), TIMER_LAYOUT, 800, None) };
 }
@@ -258,6 +282,17 @@ fn window_action(action: actions::WmAction) -> Result<(), String> {
 
 pub fn run_hotkey(action: HotkeyAction) {
     log::debug!("hotkey: {action:?}");
+    // While the lock screen is up only the anti-brick hotkeys work.
+    if ui::lockscreen::is_visible()
+        && !matches!(
+            action,
+            HotkeyAction::RestoreExplorer
+                | HotkeyAction::SafeExit
+                | HotkeyAction::Command(Command::EmergencyRestore)
+        )
+    {
+        return;
+    }
     match action {
         HotkeyAction::Launcher => launcher::toggle(),
         HotkeyAction::Finder => finder::toggle(),
@@ -271,6 +306,14 @@ pub fn run_hotkey(action: HotkeyAction) {
         HotkeyAction::ToggleStartMenu => startmenu::set_active(!startmenu::is_active()),
         HotkeyAction::ReloadConfig => reload_config(true),
         HotkeyAction::SafeExit => request_exit(),
+        HotkeyAction::RestoreExplorer => {
+            log::warn!("emergency hotkey: restoring Explorer as the shell");
+            match crate::shellmode::command("restore-explorer") {
+                Ok(msg) => log::info!("{}", msg.replace('\n', "; ")),
+                Err(e) => log::warn!("restore explorer: {e}"),
+            }
+            request_exit();
+        }
         HotkeyAction::Command(c) => {
             let reply = handle_command(c, "");
             if let Some(err) = reply.strip_prefix("error: ") {
@@ -421,6 +464,21 @@ fn handle_command(cmd: Command, arg: &str) -> String {
             ui::setup::show();
             ok_reply("")
         }
+        Command::Settings => {
+            ui::settings::show();
+            ok_reply("")
+        }
+        Command::Lock => {
+            ui::lockscreen::show();
+            ok_reply("")
+        }
+        Command::Power => match crate::sys::power::PowerAction::parse(arg) {
+            Some(action) => {
+                ui::confirm::show(action);
+                ok_reply("")
+            }
+            None => err_reply("use: power restart | shutdown | logout"),
+        },
         Command::Shell => match crate::shellmode::command(arg) {
             Ok(msg) => ok_reply(&msg),
             Err(e) => err_reply(&e),

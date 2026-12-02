@@ -281,6 +281,14 @@ pub fn process_aumid(pid: u32) -> Option<String> {
 /// Icon source (for `ui::icons`) of the empty or full Recycle Bin, taken
 /// from the shell's stock icons so it matches the system theme.
 pub fn trash_icon(full: bool) -> String {
+    if crate::config::current().icons.builtin_set {
+        return if full {
+            super::artwork::TRASH_FULL
+        } else {
+            super::artwork::TRASH_EMPTY
+        }
+        .to_string();
+    }
     static CACHE: OnceLock<[Option<String>; 2]> = OnceLock::new();
     let cache = CACHE.get_or_init(|| {
         let get = |siid| unsafe {

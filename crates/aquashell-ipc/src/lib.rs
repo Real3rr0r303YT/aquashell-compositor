@@ -94,6 +94,12 @@ pub enum Command {
     Setup,
     /// Shell mode: `status`, `replace`, `restore-explorer`.
     Shell,
+    /// Open the AquaShell Settings window.
+    Settings,
+    /// Show the AquaShell lock screen.
+    Lock,
+    /// Ask to `restart`, `shutdown` or `logout` (with confirmation).
+    Power,
     Quit,
 }
 
@@ -158,6 +164,12 @@ impl Command {
             Command::Shell,
             "shell status | replace | restore-explorer (per-user, HKCU only)",
         ),
+        (Command::Settings, "Open the AquaShell Settings window"),
+        (Command::Lock, "Show the AquaShell lock screen"),
+        (
+            Command::Power,
+            "power restart | shutdown | logout (asks first, 60 s countdown)",
+        ),
         (
             Command::Quit,
             "Exit AquaShell safely and restore the taskbar",
@@ -194,6 +206,9 @@ impl Command {
             Command::Wallpaper => "wallpaper",
             Command::Setup => "setup",
             Command::Shell => "shell",
+            Command::Settings => "settings",
+            Command::Lock => "lock",
+            Command::Power => "power",
             Command::Quit => "quit",
         }
     }
