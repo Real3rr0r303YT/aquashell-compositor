@@ -408,6 +408,96 @@ fn apply_style(icon: &mut Bitmap, style: Style, accent: Rgba, dark: bool) {
     }
 }
 
+/// The custom icon folder (`[icons] custom_dir`).
+pub fn custom_dir() -> std::path::PathBuf {
+    let dir = crate::config::current().icons.custom_dir.trim().to_string();
+    if dir.is_empty() {
+        crate::config::config_dir().join("icons")
+    } else {
+        std::path::PathBuf::from(dir)
+    }
+}
+
+/// A PNG from the custom icon folder for `art`, scaled to `size`.
+fn custom_icon(art: super::artwork::Art, size: i32) -> Option<Bitmap> {
+    let dir = custom_dir();
+    super::artwork::file_names(art).iter().find_map(|name| {
+        let path = dir.join(format!("{name}.png"));
+        if !path.is_file() {
+            return None;
+        }
+        let icon = decode_image(&path, size);
+        if icon.is_none() {
+            log::warn!("cannot read the icon {}", path.display());
+        }
+        icon
+    })
+}
+
+/// Decodes an image file with GDI+ and scales it into a premultiplied
+/// `size` x `size` bitmap (high-quality bicubic, aspect ratio kept).
+fn decode_image(path: &std::path::Path, size: i32) -> Option<Bitmap> {
+    use windows_sys::Win32::Graphics::GdiPlus::{
+        GdipCreateBitmapFromFile, GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage,
+        GdipDrawImageRectI, GdipGetImageGraphicsContext, GdipGetImageHeight, GdipGetImageWidth,
+        GdipSetInterpolationMode, GdipSetPixelOffsetMode, GdiplusShutdown, GdiplusStartup,
+        GdiplusStartupInput, GpBitmap, GpGraphics, InterpolationModeHighQualityBicubic,
+        PixelOffsetModeHighQuality,
+    };
+    const PIXEL_FORMAT_32BPP_PARGB: i32 = 0xE200B;
+    let size = size.max(1);
+    let mut px = vec![0u32; (size * size) as usize];
+    let mut ok = false;
+    unsafe {
+        let mut token = 0usize;
+        let mut input: GdiplusStartupInput = std::mem::zeroed();
+        input.GdiplusVersion = 1;
+        if GdiplusStartup(&mut token, &input, std::ptr::null_mut()) != 0 {
+            return None;
+        }
+        let name = wide(&path.to_string_lossy());
+        let mut src: *mut GpBitmap = std::ptr::null_mut();
+        if GdipCreateBitmapFromFile(name.as_ptr(), &mut src) == 0 && !src.is_null() {
+            let (mut iw, mut ih) = (0u32, 0u32);
+            GdipGetImageWidth(src as _, &mut iw);
+            GdipGetImageHeight(src as _, &mut ih);
+            let mut dst: *mut GpBitmap = std::ptr::null_mut();
+            if iw > 0
+                && ih > 0
+                && GdipCreateBitmapFromScan0(
+                    size,
+                    size,
+                    size * 4,
+                    PIXEL_FORMAT_32BPP_PARGB,
+                    px.as_mut_ptr() as *mut u8,
+                    &mut dst,
+                ) == 0
+            {
+                let mut g: *mut GpGraphics = std::ptr::null_mut();
+                if GdipGetImageGraphicsContext(dst as _, &mut g) == 0 {
+                    GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+                    GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+                    let scale = size as f32 / iw.max(ih) as f32;
+                    let (w, h) = (
+                        (iw as f32 * scale).round() as i32,
+                        (ih as f32 * scale).round() as i32,
+                    );
+                    ok = GdipDrawImageRectI(g, src as _, (size - w) / 2, (size - h) / 2, w, h) == 0;
+                    GdipDeleteGraphics(g);
+                }
+                GdipDisposeImage(dst as _);
+            }
+            GdipDisposeImage(src as _);
+        }
+        GdiplusShutdown(token);
+    }
+    ok.then_some(Bitmap {
+        w: size,
+        h: size,
+        px,
+    })
+}
+
 fn render(key: &Key) -> Bitmap {
     let accent = Rgba::rgb(
         (key.accent & 0xFF) as u8,
@@ -420,7 +510,8 @@ fn render(key: &Key) -> Bitmap {
         .flatten()
     {
         // Already a finished squircle: only the colour treatment applies.
-        let mut icon = super::artwork::render(art, key.size, accent);
+        let mut icon = custom_icon(art, key.size)
+            .unwrap_or_else(|| super::artwork::render(art, key.size, accent));
         apply_style(&mut icon, key.style, accent, key.dark);
         return icon;
     }

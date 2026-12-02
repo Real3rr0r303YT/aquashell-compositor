@@ -80,6 +80,7 @@ enum Action {
     GameModeOff,
     SetPin,
     RemovePin,
+    IconFolder,
 }
 
 /// Where a control stores its value.
@@ -253,6 +254,17 @@ fn rows(section: Section, cfg: &Config) -> Vec<Row> {
                 pick("Squircle plates for all icons", "Squircle-Rahmen für alle Symbole"),
                 Toggle(Key("icons", "plates"), cfg.icons.plates),
             ),
+            Item(
+                pick("Your own icons", "Eigene Symbole"),
+                Buttons(vec![(
+                    Action::IconFolder,
+                    pick("Open Icon Folder\u{2026}", "Symbolordner öffnen\u{2026}"),
+                )]),
+            ),
+            Note(pick(
+                "PNG files named finder, safari, terminal, settings, music, photos, mail, notes, calculator, app-store, trash or trash-full replace the AquaShell icon of that app.",
+                "PNG-Dateien namens finder, safari, terminal, settings, music, photos, mail, notes, calculator, app-store, trash oder trash-full ersetzen das AquaShell-Symbol dieser App.",
+            )),
             Heading(pick("Wallpaper", "Hintergrundbild")),
             Item(
                 pick("Wallpaper", "Hintergrund"),
@@ -1014,6 +1026,13 @@ fn click(hit: Hit) {
             Action::SetPin => {
                 hide();
                 super::lockscreen::choose_pin();
+            }
+            Action::IconFolder => {
+                let dir = super::icons::custom_dir();
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    log::warn!("cannot create {}: {e}", dir.display());
+                }
+                os::shell_open(&dir.to_string_lossy(), None);
             }
             Action::RemovePin => {
                 report(config::persist(

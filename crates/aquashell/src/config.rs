@@ -217,6 +217,9 @@ pub struct Icons {
     /// Use AquaShell's own squircle artwork for Windows' built-in apps
     /// (File Explorer, Edge, Terminal, Settings, Calculator, ...).
     pub builtin_set: bool,
+    /// Folder with your own PNG icons for the built-in set (`finder.png`,
+    /// `safari.png`, `terminal.png`, ...). Empty: `%APPDATA%\AquaShell\icons`.
+    pub custom_dir: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -445,6 +448,7 @@ impl Default for Icons {
             style: "standard".into(),
             plates: false,
             builtin_set: true,
+            custom_dir: String::new(),
         }
     }
 }

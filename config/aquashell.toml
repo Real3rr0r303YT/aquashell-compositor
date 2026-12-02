@@ -103,8 +103,17 @@ style = "standard"
 plates = false
 # AquaShell's own squircle icons for Windows' built-in apps: File Explorer,
 # Edge, Terminal, Settings, Media Player, Photos, Mail, Notepad,
-# Calculator, Microsoft Store and the Recycle Bin.
+# Calculator, Microsoft Store and the Recycle Bin. English and German app
+# names are recognized (Datei-Explorer, Eingabeaufforderung, Einstellungen,
+# Rechner, ...); Chrome, Firefox, Brave, Opera and Vivaldi use the browser icon.
 builtin_set = true
+# Your own icons for the built-in set: PNG files in this folder replace the
+# artwork for the matching app. Empty means %APPDATA%\AquaShell\icons.
+# File names: finder (or files), safari (or browser), terminal, settings,
+# music, photos, mail, notes, calculator, app-store (or store), trash (or
+# trash-empty), trash-full, aquashell. Square images of 256 px or more look
+# best. Reload with Ctrl+Alt+R after adding files.
+custom_dir = ""
 
 # ─── Wallpaper ──────────────────────────────────────────────────────────────
 # Also available from the AquaShell menu, the Control Center and the CLI:
