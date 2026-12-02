@@ -435,6 +435,10 @@ fn running_apps(st: &mut State) -> Vec<RunApp> {
         let Some(path) = w.exe_path.clone() else {
             continue;
         };
+        if w.exe_name == UWP_FRAME_HOST {
+            // A UWP frame whose app is not attached yet: no name, no icon.
+            continue;
+        }
         let app = RunApp {
             exe_key: w.exe_name.clone(),
             exe_path: path,
@@ -446,6 +450,26 @@ fn running_apps(st: &mut State) -> Vec<RunApp> {
     }
     out
 }
+
+/// Host process of UWP app frames.
+const UWP_FRAME_HOST: &str = "applicationframehost.exe";
+
+/// Executables that host windows of many different apps.
+const SHARED_HOSTS: &[&str] = &[
+    UWP_FRAME_HOST,
+    "explorer.exe",
+    "wwahost.exe",
+    "mmc.exe",
+    "dllhost.exe",
+    "rundll32.exe",
+    "msedge.exe",
+    "chrome.exe",
+    "msedgewebview2.exe",
+    "javaw.exe",
+    "java.exe",
+    "python.exe",
+    "pythonw.exe",
+];
 
 /// The wanted shelf content: `(slot id, item)` with `None` for separators.
 fn model(st: &mut State) -> Vec<(String, Option<Item>)> {
@@ -464,9 +488,47 @@ fn model(st: &mut State) -> Vec<(String, Option<Item>)> {
     }
     st.known_running = keys;
 
+    // Executable behind each known AppUserModelID (running apps first, then
+    // recents), so an app pinned by AUMID also matches entries that only
+    // know its executable - e.g. "notepad.exe" vs. the Store Notepad.
+    let mut aumid_exe: HashMap<String, String> = HashMap::new();
+    let recent_ids = st.recents.as_ref().map(|r| {
+        r.list
+            .iter()
+            .filter_map(|r| Some((r.aumid.clone()?, r.exe_key.clone())))
+            .collect::<Vec<_>>()
+    });
+    let known = running
+        .iter()
+        .filter_map(|r| Some((r.aumid.clone()?, r.exe_key.clone())))
+        .chain(recent_ids.unwrap_or_default());
+    // Hosts shared by many apps (UWP frames, MMC snap-ins, browsers with
+    // web apps...) must never stand for one of them.
+    let mut ids_per_exe: HashMap<String, HashSet<String>> = HashMap::new();
+    for (aumid, exe) in known {
+        if exe.is_empty() || SHARED_HOSTS.contains(&exe.as_str()) {
+            continue;
+        }
+        ids_per_exe
+            .entry(exe.clone())
+            .or_default()
+            .insert(aumid.to_lowercase());
+        aumid_exe.entry(aumid.to_lowercase()).or_insert(exe);
+    }
+    aumid_exe.retain(|_, exe| ids_per_exe.get(exe).is_some_and(|ids| ids.len() == 1));
+
     let mut pinned = Vec::new();
     for d in &dock.items {
         let mut item = pinned_item(st, d);
+        if item.exe_key.is_empty() {
+            if let Some(exe) = item
+                .aumid
+                .as_ref()
+                .and_then(|a| aumid_exe.get(&a.to_lowercase()))
+            {
+                item.exe_key = exe.clone();
+            }
+        }
         item.running = running
             .iter()
             .any(|r| app_matches(&item.exe_key, item.aumid.as_deref(), r));
@@ -498,7 +560,10 @@ fn model(st: &mut State) -> Vec<(String, Option<Item>)> {
                 exe_path: String::new(),
                 aumid: r.aumid.clone(),
             };
-            is_pinned(&r.exe_key, r.aumid.as_deref())
+            // Recents saved by older versions may name system UI hosts.
+            crate::wm::filter::is_system_window("", &r.exe_key)
+                || (r.aumid.is_none() && r.exe_key == UWP_FRAME_HOST)
+                || is_pinned(&r.exe_key, r.aumid.as_deref())
                 || shown
                     .iter()
                     .any(|(e, a)| app_matches(e, a.as_deref(), &run))
