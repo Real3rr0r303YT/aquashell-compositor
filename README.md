@@ -26,7 +26,7 @@ app launcher, configured from one TOML file.
 ### Promo video
 
 A 20-second 9:16 clip for TikTok (1080 × 1920, 60 fps, no sound) with real recordings of the Applications
-Finder, Game Mode and the lock screen: **[aquashell-tiktok-promo.mp4](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/download/v0.9.1/aquashell-tiktok-promo.mp4)** (39 MB, attached
+Finder, Game Mode and the lock screen: **[aquashell-tiktok-promo.mp4](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/download/v0.9.1/aquashell-tiktok-promo.mp4)** (38 MB, attached
 to the v0.9.1 release).
 
 [![Five scenes of the promo video: the title card, the Applications Finder, Game Mode in the Control Center, the lock screen with Windows Hello, and the closing card with the GitHub repository and "Made by 3rr0r303YT on TikTok"](docs/assets/aquashell-tiktok-promo.png)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/download/v0.9.1/aquashell-tiktok-promo.mp4)
