@@ -261,7 +261,7 @@ pub fn theme() -> Theme {
 /// Applies the current backdrop to one of our windows.
 pub fn apply_backdrop(hwnd: HWND) {
     let t = theme();
-    glass::apply(hwnd, t.blur, t.backdrop_tint);
+    glass::apply_panel(hwnd, t.blur, t.backdrop_tint);
     crate::dwm::set_dark_mode(hwnd, t.dark);
 }
 
