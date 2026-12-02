@@ -52,6 +52,30 @@ pub struct Config {
     pub ignore: Ignore,
     pub wallpaper: Wallpaper,
     pub gaming: Gaming,
+    pub lockscreen: LockScreen,
+}
+
+/// `[lockscreen]`: how the AquaShell lock and login screen unlocks.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockScreen {
+    /// `"windows_hello_and_password"`, `"auto_or_pin"` or `"pin_or_click"`.
+    pub unlock_mode: String,
+    /// The AquaShell PIN as a salted PBKDF2 hash (see `passcode.rs`);
+    /// empty when no PIN is set.
+    pub pin_hash: String,
+    /// Open the Windows Hello dialog as soon as the lock screen appears.
+    pub hello_auto_prompt: bool,
+}
+
+impl Default for LockScreen {
+    fn default() -> Self {
+        Self {
+            unlock_mode: "windows_hello_and_password".into(),
+            pin_hash: String::new(),
+            hello_auto_prompt: false,
+        }
+    }
 }
 
 /// `[gaming]`: Game Mode.

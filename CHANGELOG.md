@@ -4,6 +4,36 @@ All notable changes to AquaShell Compositor. Versions follow [Semantic Versionin
 each release is published on the [Releases page](https://github.com/Real3rr0r303YT/aquashell-compositor/releases)
 with `aquashell-setup.exe` and `aquashell-windows-x64.zip`.
 
+## 0.9.0 - 2026-12-02
+
+### Fixed
+
+- **Windows Hello on the lock screen.** The old *Use PIN or Windows Hello* button only locked Windows. The new
+  *Sign in with Windows Hello* button opens the native Windows security dialog for the signed-in account
+  (`CredUIPromptForWindowsCredentialsW` with `CREDUIWIN_ENUMERATE_CURRENT_USER`): PIN, fingerprint, face or
+  password, whatever Windows offers for the account. The returned credential is checked by the Local Security
+  Authority (`LsaLogonUser`) and must belong to the signed-in user; a password credential falls back to the
+  `LogonUserW` check. While the dialog is open the lock screen no longer pulls itself back to the front.
+
+### Added
+
+- *Use Windows Lock Screen*: locks Windows with `LockWorkStation`. After you unlock Windows you are back on the
+  AquaShell desktop.
+- `[lockscreen] hello_auto_prompt = false`: open the Windows Hello dialog as soon as the lock screen appears.
+- `[lockscreen] unlock_mode`:
+  - `"windows_hello_and_password"` (default): the Windows password or Windows Hello, as in 0.8;
+    `require_password_on_boot` and `require_password_on_lock` apply.
+  - `"auto_or_pin"`: one click at sign-in, the AquaShell PIN on later locks (the Windows password while no PIN
+    is set).
+  - `"pin_or_click"`: the AquaShell PIN, or one click while no PIN is set.
+- **AquaShell PIN.** An optional passcode of 4 to 32 characters for the AquaShell screen, separate from the
+  Windows PIN. It is chosen twice on the lock screen and stored only as a salted PBKDF2-HMAC-SHA256 hash
+  (`[lockscreen] pin_hash`, 200,000 iterations, `BCryptDeriveKeyPBKDF2`). After 5 wrong PINs the screen waits
+  30 seconds.
+- *Settings → Lock Screen*: unlock mode, Windows Hello on open, the two password switches (moved from
+  *General*), *Set PIN…* / *Change PIN…* and *Remove PIN*.
+- `aquashellctl lock-pin status | clear`.
+
 ## 0.8.0 - 2026-12-02
 
 ### Fixed

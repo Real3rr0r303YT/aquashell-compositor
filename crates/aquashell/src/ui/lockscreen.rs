@@ -22,15 +22,21 @@
 //! checked on a worker thread (see [`crate::auth`]). Sleep, Restart and Shut
 //! Down sit at the bottom.
 //!
-//! At sign-in in shell mode Windows has already checked the user, so unless
-//! `require_password_on_boot` is set, a click or Enter unlocks.
+//! How it unlocks is set by `[lockscreen] unlock_mode` (see
+//! [`unlock_method`]): the Windows password, the AquaShell PIN (a salted
+//! hash, see [`crate::passcode`]) or a single click after Windows has
+//! signed the user in.
+//!
+//! Two buttons are always offered under the field:
+//! - "Sign in with Windows Hello" opens the native Windows security dialog
+//!   (PIN, fingerprint, face) and checks the result (see [`crate::hello`]).
+//! - "Use Windows Lock Screen" locks Windows (`LockWorkStation`); when
+//!   Windows reports the session unlocked again (`WTS_SESSION_UNLOCK`), this
+//!   screen unlocks too.
 //!
 //! This is a privacy screen in front of the desktop, not a replacement for
-//! the Windows lock: Ctrl+Alt+Del still reaches Windows. "Lock Screen" in
-//! the AquaShell menu and Win+L keep using the real Windows lock. The
-//! "PIN or Windows Hello" button locks Windows (`LockWorkStation`); when
-//! Windows reports the session unlocked again (`WTS_SESSION_UNLOCK`), this
-//! screen unlocks too.
+//! the Windows lock: Ctrl+Alt+Del still reaches Windows, and Win+L keeps
+//! using the real Windows lock.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -56,16 +62,71 @@ const CLASS: &str = "AquaShell.Lock";
 const TIMER_TICK: usize = 1;
 /// Posted by the worker thread: wparam 1 = password accepted.
 const WM_APP_LOGON: u32 = 0x8000 + 41;
+/// Posted by the Windows Hello thread: wparam = [`crate::hello::Outcome`].
+const WM_APP_HELLO: u32 = 0x8000 + 44;
+const TIMER_HELLO: usize = 2;
+/// Wrong AquaShell PINs before a pause.
+const PIN_TRIES: u32 = 5;
+const PIN_PAUSE_S: u64 = 30;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const WTS_SESSION_UNLOCK: usize = 0x8;
 /// Size of the blurred wallpaper copy (scaled up when drawn).
 const BG_W: u32 = 320;
 const BG_H: u32 = 180;
 
+/// What the field asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Method {
+    /// No secret: a click or Enter unlocks.
+    Click,
+    /// The Windows password.
+    Password,
+    /// The AquaShell PIN.
+    Pin,
+    /// Choosing a new AquaShell PIN, first entry.
+    NewPin,
+    /// Choosing a new AquaShell PIN, confirmation.
+    ConfirmPin,
+}
+
+/// How the screen unlocks for `[lockscreen] unlock_mode`. `boot` is the
+/// login screen at sign-in, where Windows has already checked the user.
+pub fn unlock_method(
+    mode: &str,
+    boot: bool,
+    pin_set: bool,
+    require_on_boot: bool,
+    require_on_lock: bool,
+) -> Method {
+    match mode {
+        "pin_or_click" if pin_set => Method::Pin,
+        "pin_or_click" => Method::Click,
+        "auto_or_pin" if boot => Method::Click,
+        "auto_or_pin" if pin_set => Method::Pin,
+        "auto_or_pin" => Method::Password,
+        _ if boot && !require_on_boot => Method::Click,
+        _ if !boot && !require_on_lock => Method::Click,
+        _ => Method::Password,
+    }
+}
+
+fn method_for(boot: bool) -> Method {
+    let cfg = crate::config::current();
+    unlock_method(
+        &cfg.lockscreen.unlock_mode,
+        boot,
+        crate::passcode::is_set(&cfg.lockscreen.pin_hash),
+        cfg.general.require_password_on_boot,
+        cfg.general.require_password_on_lock,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
     Field,
     Submit,
+    Hello,
+    Cancel,
     WindowsSignIn,
     Sleep,
     Restart,
@@ -86,8 +147,16 @@ thread_local! {
     static BACKGROUND: RefCell<Option<Bitmap>> = const { RefCell::new(None) };
     static LAST_MINUTE: Cell<u16> = const { Cell::new(u16::MAX) };
     static LAST_CAPS: Cell<bool> = const { Cell::new(false) };
-    /// No password needed: a click or Enter unlocks (sign-in in shell mode).
-    static CLICK_UNLOCK: Cell<bool> = const { Cell::new(false) };
+    static METHOD: Cell<Method> = const { Cell::new(Method::Password) };
+    /// The first entry while choosing a new PIN.
+    static NEW_PIN: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    /// Wrong PINs in a row, and the end of the pause after too many.
+    static PIN_FAILS: Cell<u32> = const { Cell::new(0) };
+    static PIN_PAUSE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The Windows Hello dialog is open.
+    static HELLO_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// The message under the field and when it appeared.
+    static NOTE: Cell<Option<(&'static str, Instant)>> = const { Cell::new(None) };
     /// This PC signs Microsoft accounts in with Windows Hello only.
     static PASSWORDLESS: Cell<bool> = const { Cell::new(false) };
 }
@@ -230,20 +299,44 @@ fn load_background() -> Option<Bitmap> {
     })
 }
 
-/// The lock screen opened on request: asks for the password unless
-/// `require_password_on_lock = false`.
+/// The lock screen opened on request (`aquashellctl lock`, the menu,
+/// `aquashell --lock`).
 pub fn show() {
-    open(crate::config::current().general.require_password_on_lock);
+    open(method_for(false));
 }
 
-/// The login screen at sign-in in shell mode: Windows has signed the user in
-/// already, so it asks for the password only with
-/// `require_password_on_boot = true`.
+/// The login screen at sign-in in shell mode.
 pub fn show_boot() {
-    open(crate::config::current().general.require_password_on_boot);
+    open(method_for(true));
 }
 
-fn open(require_password: bool) {
+/// Choosing a new AquaShell PIN (Settings > Lock Screen): the same screen
+/// asks for the PIN twice. Esc cancels.
+pub fn choose_pin() {
+    open(Method::NewPin);
+}
+
+/// `aquashellctl lock-pin status | clear`.
+pub fn pin_command(arg: &str) -> Result<String, String> {
+    let cfg = crate::config::current();
+    let set = crate::passcode::is_set(&cfg.lockscreen.pin_hash);
+    match arg.trim() {
+        "" | "status" => Ok(format!(
+            "AquaShell PIN: {}; unlock_mode = {}",
+            if set { "set" } else { "not set" },
+            cfg.lockscreen.unlock_mode
+        )),
+        "clear" => {
+            crate::config::persist("lockscreen", &[("pin_hash", String::new())])?;
+            Ok("AquaShell PIN removed".into())
+        }
+        other => Err(format!(
+            "unknown lock-pin option '{other}' (use status or clear; set the PIN in AquaShell Settings)"
+        )),
+    }
+}
+
+fn open(method: Method) {
     if hwnd().is_null() {
         let class = super::register_class(CLASS, Some(wndproc));
         let h = unsafe {
@@ -278,7 +371,9 @@ fn open(require_password: bool) {
     BACKGROUND.with(|b| *b.borrow_mut() = load_background());
     wipe_password();
     REJECTED.with(|r| r.set(None));
-    CLICK_UNLOCK.with(|c| c.set(!require_password));
+    NOTE.with(|n| n.set(None));
+    METHOD.with(|m| m.set(method));
+    wipe_new_pin();
     PASSWORDLESS.with(|p| p.set(crate::auth::passwordless()));
     // Close every other AquaShell surface that could sit on top.
     super::confirm::hide();
@@ -304,7 +399,32 @@ fn open(require_password: bool) {
         SetTimer(h, TIMER_TICK, 500, None);
         InvalidateRect(h, std::ptr::null(), 0);
     }
-    log::info!("lock screen shown");
+    if crate::config::current().lockscreen.hello_auto_prompt
+        && matches!(method, Method::Password | Method::Pin)
+    {
+        unsafe { SetTimer(h, TIMER_HELLO, 600, None) };
+    }
+    log::info!("lock screen shown ({method:?})");
+}
+
+fn wipe_new_pin() {
+    NEW_PIN.with(|p| {
+        let mut p = p.borrow_mut();
+        p.iter_mut().for_each(|c| *c = 0);
+        p.clear();
+    });
+}
+
+fn note(text: &'static str, shake: bool) {
+    NOTE.with(|n| n.set(Some((text, Instant::now()))));
+    if shake {
+        REJECTED.with(|r| r.set(Some(Instant::now())));
+    }
+    let h = hwnd();
+    unsafe {
+        SetTimer(h, TIMER_TICK, 16, None);
+        InvalidateRect(h, std::ptr::null(), 0);
+    }
 }
 
 fn unlock() {
@@ -317,6 +437,7 @@ fn unlock() {
         }
     }
     BACKGROUND.with(|b| *b.borrow_mut() = None);
+    wipe_new_pin();
     super::topbar::reposition();
     super::dock::reposition();
     log::info!("lock screen unlocked");
@@ -331,16 +452,149 @@ fn wipe_password() {
 }
 
 fn submit() {
-    if CLICK_UNLOCK.with(|c| c.get()) {
+    match METHOD.with(|m| m.get()) {
+        Method::Click => unlock(),
+        Method::Password => submit_password(),
+        Method::Pin => submit_pin(),
+        Method::NewPin | Method::ConfirmPin => submit_new_pin(),
+    }
+}
+
+/// The typed text without line breaks; the field is wiped.
+fn take_typed() -> Vec<u16> {
+    let mut typed = PASSWORD.with(|p| p.borrow().clone());
+    wipe_password();
+    crate::auth::sanitize(&mut typed);
+    typed
+}
+
+fn submit_pin() {
+    if let Some(until) = PIN_PAUSE.with(|p| p.get()) {
+        if Instant::now() < until {
+            wipe_password();
+            note(
+                pick(
+                    "Too many wrong PINs. Wait 30 seconds or use Windows Hello.",
+                    "Zu viele falsche PINs. Warte 30 Sekunden oder nutze Windows Hello.",
+                ),
+                true,
+            );
+            return;
+        }
+        PIN_PAUSE.with(|p| p.set(None));
+    }
+    let mut pin = take_typed();
+    if pin.is_empty() {
+        return;
+    }
+    let stored = crate::config::current().lockscreen.pin_hash.clone();
+    let ok = crate::passcode::verify(&pin, &stored);
+    pin.iter_mut().for_each(|c| *c = 0);
+    if ok {
+        PIN_FAILS.with(|f| f.set(0));
+        log::info!("lock screen: AquaShell PIN accepted");
         unlock();
         return;
     }
+    let fails = PIN_FAILS.with(|f| {
+        f.set(f.get() + 1);
+        f.get()
+    });
+    log::info!("lock screen: wrong AquaShell PIN ({fails})");
+    if fails >= PIN_TRIES {
+        PIN_FAILS.with(|f| f.set(0));
+        PIN_PAUSE.with(|p| {
+            p.set(Some(
+                Instant::now() + std::time::Duration::from_secs(PIN_PAUSE_S),
+            ))
+        });
+    }
+    note(pick("Incorrect PIN", "Falsche PIN"), true);
+}
+
+fn submit_new_pin() {
+    let pin = take_typed();
+    if pin.is_empty() {
+        return;
+    }
+    if METHOD.with(|m| m.get()) == Method::NewPin {
+        if !crate::passcode::valid(&pin) {
+            note(
+                pick(
+                    "Use 4 to 32 characters without spaces.",
+                    "Verwende 4 bis 32 Zeichen ohne Leerzeichen.",
+                ),
+                true,
+            );
+            return;
+        }
+        NEW_PIN.with(|p| *p.borrow_mut() = pin);
+        METHOD.with(|m| m.set(Method::ConfirmPin));
+        NOTE.with(|n| n.set(None));
+        unsafe { InvalidateRect(hwnd(), std::ptr::null(), 0) };
+        return;
+    }
+    let same = NEW_PIN.with(|p| *p.borrow() == pin);
+    if !same {
+        wipe_new_pin();
+        METHOD.with(|m| m.set(Method::NewPin));
+        note(
+            pick(
+                "The PINs did not match. Choose a PIN again.",
+                "Die PINs stimmen nicht überein. Wähle erneut eine PIN.",
+            ),
+            true,
+        );
+        return;
+    }
+    let result = crate::passcode::hash(&pin)
+        .ok_or_else(|| "cannot hash the PIN".to_string())
+        .and_then(|h| crate::config::persist("lockscreen", &[("pin_hash", h)]));
+    wipe_new_pin();
+    match result {
+        Ok(()) => {
+            log::info!("lock screen: AquaShell PIN set");
+            unlock();
+            super::topbar::show_status("AquaShell PIN set");
+        }
+        Err(e) => {
+            log::warn!("cannot save the AquaShell PIN: {e}");
+            METHOD.with(|m| m.set(Method::NewPin));
+            note(
+                pick(
+                    "The PIN could not be saved.",
+                    "Die PIN konnte nicht gespeichert werden.",
+                ),
+                true,
+            );
+        }
+    }
+}
+
+/// Opens the native Windows Hello dialog on a worker thread.
+fn hello() {
+    if HELLO_OPEN.with(|o| o.replace(true)) {
+        return;
+    }
+    wipe_password();
+    let h = hwnd() as isize;
+    let spawned = std::thread::Builder::new()
+        .name("aquashell-hello".into())
+        .spawn(move || {
+            let outcome = crate::hello::prompt(h as HWND);
+            unsafe { PostMessageW(h as HWND, WM_APP_HELLO, outcome.to_wparam(), 0) };
+        });
+    if spawned.is_err() {
+        HELLO_OPEN.with(|o| o.set(false));
+    }
+    unsafe { InvalidateRect(hwnd(), std::ptr::null(), 0) };
+}
+
+fn submit_password() {
     if CHECKING.with(|c| c.get()) {
         return;
     }
-    let mut password = PASSWORD.with(|p| p.borrow().clone());
-    wipe_password();
-    crate::auth::sanitize(&mut password);
+    let mut password = take_typed();
     if password.is_empty() {
         return;
     }
@@ -362,7 +616,7 @@ fn submit() {
 /// Hands over to the Windows lock for PIN, Windows Hello and smart card
 /// sign-in. This screen stays up until Windows reports the unlock.
 fn windows_sign_in() {
-    log::info!("lock screen: handing over to the Windows lock (PIN, Windows Hello)");
+    log::info!("lock screen: handing over to the Windows lock screen");
     wipe_password();
     power::lock_screen();
 }
@@ -411,9 +665,16 @@ fn paint(h: HWND) {
     let name = user_name();
     let typed = PASSWORD.with(|p| p.borrow().len());
     let checking = CHECKING.with(|c| c.get());
-    let click_unlock = CLICK_UNLOCK.with(|c| c.get());
+    let method = METHOD.with(|m| m.get());
+    let click_unlock = method == Method::Click;
+    let choosing = matches!(method, Method::NewPin | Method::ConfirmPin);
+    let hello_open = HELLO_OPEN.with(|o| o.get());
     let passwordless = PASSWORDLESS.with(|c| c.get());
     let caps = !click_unlock && crate::auth::caps_lock();
+    let note_text = NOTE
+        .with(|n| n.get())
+        .filter(|(_, t)| t.elapsed().as_secs_f32() < 5.0)
+        .map(|(s, _)| s);
     let rejected = REJECTED
         .with(|r| r.get())
         .map(|t| t.elapsed().as_secs_f32())
@@ -591,8 +852,18 @@ fn paint(h: HWND) {
         } else if typed == 0 {
             let placeholder = if checking {
                 pick("Checking\u{2026}", "Wird geprüft\u{2026}")
+            } else if hello_open {
+                pick(
+                    "Waiting for Windows Hello\u{2026}",
+                    "Warte auf Windows Hello\u{2026}",
+                )
             } else {
-                pick("Enter Password", "Passwort eingeben")
+                match method {
+                    Method::Pin => pick("Enter AquaShell PIN", "AquaShell-PIN eingeben"),
+                    Method::NewPin => pick("Choose an AquaShell PIN", "AquaShell-PIN wählen"),
+                    Method::ConfirmPin => pick("Enter the PIN again", "PIN wiederholen"),
+                    _ => pick("Enter Password", "Passwort eingeben"),
+                }
             };
             c.text(
                 placeholder,
@@ -643,11 +914,13 @@ fn paint(h: HWND) {
         hits.push((Hit::Field, kit::rect(fx, fy, fw, fh)));
         fy += fh + dpi(12);
         let small = Font::new(dpi(12), 400);
-        let note = if rejected.is_some() {
+        let note = if let Some(text) = note_text {
+            Some(text)
+        } else if rejected.is_some() {
             Some(if passwordless {
                 pick(
-                    "Incorrect password. This PC signs in with Windows Hello: use your PIN.",
-                    "Falsches Passwort. Dieser PC meldet mit Windows Hello an: nutze deine PIN.",
+                    "Incorrect password. This PC signs in with Windows Hello: use the button below.",
+                    "Falsches Passwort. Dieser PC meldet mit Windows Hello an: nutze den Button unten.",
                 )
             } else {
                 pick("Incorrect password", "Falsches Passwort")
@@ -661,24 +934,44 @@ fn paint(h: HWND) {
             c.text(note, p.left, fy, pw, dpi(18), &small, white, Align::Center);
         }
         fy += dpi(26);
-        if !click_unlock {
-            // A glass button: PIN and Windows Hello go through the Windows
-            // lock; it is the main way in for passwordless accounts.
-            let label = pick(
-                "Use PIN or Windows Hello",
-                "PIN oder Windows Hello verwenden",
-            );
-            let lw = Canvas::measure(label, &small).0 + dpi(32);
-            let lh = dpi(28);
-            let lr = kit::rect(p.left + (pw - lw) / 2, fy, lw, lh);
-            let strong = passwordless || hover == Some(Hit::WindowsSignIn);
+        // Glass buttons under the field: Windows Hello and the Windows lock
+        // screen while unlocking, Cancel while choosing a PIN.
+        let pills: Vec<(Hit, &str, bool)> = if choosing {
+            vec![(Hit::Cancel, pick("Cancel", "Abbrechen"), false)]
+        } else if click_unlock {
+            Vec::new()
+        } else {
+            vec![
+                (
+                    Hit::Hello,
+                    pick("Sign in with Windows Hello", "Mit Windows Hello anmelden"),
+                    true,
+                ),
+                (
+                    Hit::WindowsSignIn,
+                    pick("Use Windows Lock Screen", "Windows-Sperrbildschirm nutzen"),
+                    false,
+                ),
+            ]
+        };
+        let lh = dpi(28);
+        let pgap = dpi(10);
+        let widths: Vec<i32> = pills
+            .iter()
+            .map(|(_, l, _)| Canvas::measure(l, &small).0 + dpi(32))
+            .collect();
+        let total = widths.iter().sum::<i32>() + pgap * (widths.len() as i32 - 1).max(0);
+        let mut px = p.left + (pw - total) / 2;
+        for ((hit, label, primary), lw) in pills.iter().zip(widths) {
+            let lr = kit::rect(px, fy, lw, lh);
+            let strong = (*primary && passwordless) || hover == Some(*hit);
             c.fill_rrect(
                 lr.left as f32,
                 lr.top as f32,
                 lw as f32,
                 lh as f32,
                 lh as f32 / 2.0,
-                Rgba::WHITE.alpha(if strong { 0.3 } else { 0.16 }),
+                Rgba::WHITE.alpha(if strong { 0.32 } else { 0.16 }),
             );
             c.text(
                 label,
@@ -687,10 +980,11 @@ fn paint(h: HWND) {
                 lw,
                 lh,
                 &small,
-                if strong { white } else { soft },
+                if strong || *primary { white } else { soft },
                 Align::Center,
             );
-            hits.push((Hit::WindowsSignIn, lr));
+            hits.push((*hit, lr));
+            px += lw + pgap;
         }
 
         // Power buttons, bottom centre.
@@ -757,6 +1051,8 @@ fn click(hit: Hit) {
         Hit::Submit => submit(),
         Hit::Field => {}
         Hit::WindowsSignIn => windows_sign_in(),
+        Hit::Hello => hello(),
+        Hit::Cancel => unlock(),
         Hit::Sleep => power::sleep(),
         Hit::Restart => power::perform(PowerAction::Restart),
         Hit::ShutDown => power::perform(PowerAction::ShutDown),
@@ -782,6 +1078,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     PASSWORD.with(|p| p.borrow_mut().pop());
                 }
                 0x0D => submit(),
+                0x1B if matches!(
+                    METHOD.with(|m| m.get()),
+                    Method::NewPin | Method::ConfirmPin
+                ) =>
+                {
+                    unlock()
+                }
                 0x1B => wipe_password(),
                 c if c >= 0x20 && !CHECKING.with(|k| k.get()) => {
                     PASSWORD.with(|p| {
@@ -825,6 +1128,30 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             Some(0)
         }
+        WM_APP_HELLO => {
+            HELLO_OPEN.with(|o| o.set(false));
+            match crate::hello::Outcome::from_wparam(wparam) {
+                crate::hello::Outcome::Verified => unlock(),
+                crate::hello::Outcome::Cancelled => {
+                    InvalidateRect(h, std::ptr::null(), 0);
+                }
+                crate::hello::Outcome::Rejected(_) => note(
+                    pick(
+                        "Windows Hello could not unlock AquaShell. Try again or use the Windows lock screen.",
+                        "Windows Hello konnte AquaShell nicht entsperren. Versuche es erneut oder nutze den Windows-Sperrbildschirm.",
+                    ),
+                    true,
+                ),
+            }
+            Some(0)
+        }
+        WM_TIMER if wparam == TIMER_HELLO => {
+            KillTimer(h, TIMER_HELLO);
+            if is_visible() {
+                hello();
+            }
+            Some(0)
+        }
         WM_APP_LOGON => {
             CHECKING.with(|c| c.set(false));
             if wparam == 1 {
@@ -834,6 +1161,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 REJECTED.with(|r| r.set(Some(Instant::now())));
                 InvalidateRect(h, std::ptr::null(), 0);
             }
+            Some(0)
+        }
+        WM_TIMER if wparam == TIMER_TICK && HELLO_OPEN.with(|o| o.get()) => {
+            // The Windows Hello dialog has the keyboard.
             Some(0)
         }
         WM_TIMER if wparam == TIMER_TICK => {
@@ -862,7 +1193,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let minute = crate::clock::now().minute;
             let animating = REJECTED
                 .with(|r| r.get())
-                .is_some_and(|t| t.elapsed().as_secs_f32() < 3.2);
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 3.2)
+                || NOTE
+                    .with(|n| n.get())
+                    .is_some_and(|(_, t)| t.elapsed().as_secs_f32() < 5.2);
             if LAST_MINUTE.with(|m| m.replace(minute)) != minute || animating {
                 if animating {
                     SetTimer(h, TIMER_TICK, 16, None);
@@ -881,6 +1215,28 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlock_methods() {
+        use Method::*;
+        let m = |mode, boot, pin| unlock_method(mode, boot, pin, false, true);
+        assert_eq!(m("windows_hello_and_password", true, false), Click);
+        assert_eq!(m("windows_hello_and_password", false, true), Password);
+        assert_eq!(
+            unlock_method("windows_hello_and_password", true, false, true, true),
+            Password
+        );
+        assert_eq!(
+            unlock_method("windows_hello_and_password", false, false, false, false),
+            Click
+        );
+        assert_eq!(m("auto_or_pin", true, true), Click);
+        assert_eq!(m("auto_or_pin", false, true), Pin);
+        assert_eq!(m("auto_or_pin", false, false), Password);
+        assert_eq!(m("pin_or_click", true, true), Pin);
+        assert_eq!(m("pin_or_click", false, false), Click);
+        assert_eq!(m("something else", false, false), Password);
+    }
 
     #[test]
     fn initials_from_names() {

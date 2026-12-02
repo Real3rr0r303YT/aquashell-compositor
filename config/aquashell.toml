@@ -45,7 +45,8 @@ require_password_on_boot = false
 
 # Ask for the password when the lock screen is opened later (aquashellctl
 # lock, the menu, aquashell --lock). Accounts that sign in with a PIN or
-# Windows Hello only use the "PIN or Windows Hello" button.
+# Windows Hello use the "Sign in with Windows Hello" button. Both switches
+# apply to unlock_mode = "windows_hello_and_password" (see [lockscreen]).
 require_password_on_lock = true
 
 # Hide the native Windows taskbar while AquaShell runs. It is ALWAYS
@@ -281,6 +282,26 @@ control_center = "ctrl+alt+o"
 #   action = any aquashellctl command (see `aquashellctl --help`),
 #            "exec" (start a program, arg = command line) or
 #            "open" (open a file, folder or URL, arg = target).
+[lockscreen]
+# How the AquaShell lock and login screen unlocks:
+#   "windows_hello_and_password"  Windows password, or the "Sign in with
+#                                 Windows Hello" button (PIN, fingerprint,
+#                                 face). require_password_on_boot and
+#                                 require_password_on_lock in [general] apply.
+#   "auto_or_pin"                 One click at sign-in (Windows has already
+#                                 checked you); later locks ask for the
+#                                 AquaShell PIN, or the Windows password while
+#                                 no PIN is set.
+#   "pin_or_click"                Always the AquaShell PIN; one click while no
+#                                 PIN is set.
+# "Use Windows Lock Screen" is always offered as the fallback.
+unlock_mode = "windows_hello_and_password"
+# Open the Windows Hello dialog as soon as the lock screen appears.
+hello_auto_prompt = false
+# The AquaShell PIN, stored only as a salted hash. Set or remove it in
+# AquaShell Settings > Lock Screen; "aquashellctl lock-pin clear" removes it.
+pin_hash = ""
+
 [gaming]
 # Game Mode: while it is on, the top bar and the dock hide for fullscreen
 # games, the game in front runs at high priority (restored on Alt+Tab),
