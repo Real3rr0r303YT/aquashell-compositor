@@ -16,7 +16,8 @@
 
 //! Local time and a small strftime-style formatter (no extra dependencies).
 //!
-//! Supported: %a %A %b %B %d %e %m %y %Y %H %I %M %S %p %%.
+//! Supported: %a %A %b %h %B %d %e %m %y %Y %H %I %l %M %S %p %%, plus the
+//! `-` flag (`%-d`, `%-I`, ...) that removes zero padding.
 //! Unknown specifiers are printed literally, so a typo never breaks the bar.
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
@@ -73,40 +74,62 @@ pub fn now() -> LocalTime {
     }
 }
 
+/// Formats `t` with a strftime-style pattern.
+///
+/// A `-` flag after `%` (as in `%-d` or `%-I`) drops the leading zero of
+/// numeric fields, like GNU `date`. `%e` is the day without padding.
 pub fn format(t: &LocalTime, fmt: &str) -> String {
     let mut out = String::with_capacity(fmt.len() + 16);
-    let mut chars = fmt.chars();
+    let mut chars = fmt.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '%' {
             out.push(c);
             continue;
         }
-        let day = DAYS[t.weekday as usize];
-        let month = MONTHS[(t.month - 1) as usize];
+        let no_pad = chars.peek() == Some(&'-');
+        if no_pad {
+            chars.next();
+        }
+        let num = |v: u16| {
+            if no_pad {
+                v.to_string()
+            } else {
+                format!("{v:02}")
+            }
+        };
+        let day = DAYS[(t.weekday % 7) as usize];
+        let month = MONTHS[(t.month.clamp(1, 12) - 1) as usize];
+        let hour12 = if t.hour % 12 == 0 { 12 } else { t.hour % 12 };
         match chars.next() {
             Some('a') => out.push_str(&day[..3]),
             Some('A') => out.push_str(day),
-            Some('b') => out.push_str(&month[..3]),
+            Some('b') | Some('h') => out.push_str(&month[..3]),
             Some('B') => out.push_str(month),
-            Some('d') => out.push_str(&format!("{:02}", t.day)),
-            Some('e') => out.push_str(&format!("{}", t.day)),
-            Some('m') => out.push_str(&format!("{:02}", t.month)),
-            Some('y') => out.push_str(&format!("{:02}", t.year % 100)),
-            Some('Y') => out.push_str(&format!("{}", t.year)),
-            Some('H') => out.push_str(&format!("{:02}", t.hour)),
-            Some('I') => out.push_str(&format!(
-                "{:02}",
-                if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
-            )),
-            Some('M') => out.push_str(&format!("{:02}", t.minute)),
-            Some('S') => out.push_str(&format!("{:02}", t.second)),
+            Some('d') => out.push_str(&num(t.day)),
+            Some('e') => out.push_str(&t.day.to_string()),
+            Some('m') => out.push_str(&num(t.month)),
+            Some('y') => out.push_str(&num(t.year % 100)),
+            Some('Y') => out.push_str(&t.year.to_string()),
+            Some('H') => out.push_str(&num(t.hour)),
+            Some('I') => out.push_str(&num(hour12)),
+            Some('l') => out.push_str(&hour12.to_string()),
+            Some('M') => out.push_str(&num(t.minute)),
+            Some('S') => out.push_str(&num(t.second)),
             Some('p') => out.push_str(if t.hour < 12 { "AM" } else { "PM" }),
             Some('%') => out.push('%'),
             Some(other) => {
                 out.push('%');
+                if no_pad {
+                    out.push('-');
+                }
                 out.push(other);
             }
-            None => out.push('%'),
+            None => {
+                out.push('%');
+                if no_pad {
+                    out.push('-');
+                }
+            }
         }
     }
     out
@@ -134,5 +157,49 @@ mod tests {
             "Tuesday, 1 December 2026 08:05:09 PM"
         );
         assert_eq!(format(&t, "100%% %q"), "100% %q");
+    }
+
+    #[test]
+    fn macos_default_format() {
+        let mut t = LocalTime {
+            year: 2026,
+            month: 12,
+            day: 1,
+            weekday: 2,
+            hour: 22,
+            minute: 2,
+            second: 0,
+            millis: 0,
+        };
+        let fmt = "%a %b %-d  %-I:%M %p";
+        assert_eq!(format(&t, fmt), "Tue Dec 1  10:02 PM");
+        t.hour = 0;
+        assert_eq!(format(&t, fmt), "Tue Dec 1  12:02 AM");
+        t.hour = 9;
+        t.day = 24;
+        assert_eq!(format(&t, fmt), "Tue Dec 24  9:02 AM");
+        t.hour = 12;
+        assert_eq!(format(&t, "%-H:%M %p"), "12:02 PM");
+    }
+
+    #[test]
+    fn no_pad_flag() {
+        let t = LocalTime {
+            year: 2005,
+            month: 3,
+            day: 7,
+            weekday: 1,
+            hour: 7,
+            minute: 4,
+            second: 3,
+            millis: 0,
+        };
+        assert_eq!(format(&t, "%-m/%-d/%-y"), "3/7/5");
+        assert_eq!(format(&t, "%m/%d/%y"), "03/07/05");
+        assert_eq!(format(&t, "%-H:%-M:%-S"), "7:4:3");
+        assert_eq!(format(&t, "%l"), "7");
+        // Unknown specifiers (with or without the flag) stay literal.
+        assert_eq!(format(&t, "%-q %"), "%-q %");
+        assert_eq!(format(&t, "%-"), "%-");
     }
 }
