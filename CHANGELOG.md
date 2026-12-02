@@ -4,6 +4,22 @@ All notable changes to AquaShell Compositor. Versions follow [Semantic Versionin
 each release is published on the [Releases page](https://github.com/Real3rr0r303YT/aquashell-compositor/releases)
 with `aquashell-setup.exe` and `aquashell-windows-x64.zip`.
 
+## 0.9.1 - 2026-12-02
+
+### Fixed
+
+- **Windows icons instead of AquaShell's icons for several apps.** The built-in set matched apps only by a
+  few program and Store IDs, so Start menu shortcuts with other names kept their Windows icon: *Command Prompt*
+  / *Eingabeaufforderung*, *Windows PowerShell*, *Windows Media Player Legacy*, *Datei-Explorer*, and every
+  browser except Edge. Apps are now also recognized by their English and German Start menu names, and Chrome,
+  Firefox, Brave, Opera and Vivaldi use the browser icon.
+
+### Added
+
+- Your own icons for the built-in set: PNG files named `finder`, `safari`, `terminal`, `settings`, `music`,
+  `photos`, `mail`, `notes`, `calculator`, `app-store`, `trash` or `trash-full` in `%APPDATA%\AquaShell\icons`
+  (`[icons] custom_dir`) replace the artwork of that app. *Settings → Appearance → Open Icon Folder…*
+
 ## 0.9.0 - 2026-12-02
 
 ### Fixed

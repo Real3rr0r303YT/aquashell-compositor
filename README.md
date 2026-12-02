@@ -8,7 +8,7 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**[Download v0.9.0 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
+**[Download v0.9.1 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
 [Changelog](CHANGELOG.md) · [Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
 
 [Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT) · [Buy Me a Coffee](https://buymeacoffee.com/3rr0r303YT)
@@ -18,6 +18,8 @@ app launcher, configured from one TOML file.
 ![Left: the AquaShell lock screen with clock, avatar, password field and the Sign in with Windows Hello and Use Windows Lock Screen buttons. Right: AquaShell Settings, Lock Screen page with the unlock mode and the AquaShell PIN](docs/assets/aquashell-lockscreen-hello.png)
 
 ![Left: the Applications Finder, a paged grid of every installed app. Right: the AquaShell lock screen of v0.8](docs/assets/aquashell-finder-lockscreen.png)
+
+![The Applications Finder and the dock with AquaShell's icons for File Explorer, Terminal, Command Prompt, Firefox, Settings, Mail, Notepad, Music, Photos, Calculator, Microsoft Store and the Recycle Bin](docs/assets/aquashell-icons.png)
 
 ![The Control Center with the Game Mode tile switched on, and the Game Mode On pill at the top of the screen](docs/assets/aquashell-gamemode.png)
 
@@ -77,10 +79,18 @@ app launcher, configured from one TOML file.
 - Recycle Bin at the end of the dock, showing whether it is empty or full; empty it from its menu.
 - Right-click an app: Keep in Dock, Remove from Dock, New Window, Quit.
 - **AquaShell icons** (`[icons] builtin_set`, on by default): original squircle artwork with depth gradients,
-  a light edge and soft shadows for Windows' own apps: File Explorer, Edge, Terminal / PowerShell / Command
-  Prompt, Settings, Media Player, Photos, Mail and Outlook, Notepad and Sticky Notes, Calculator, Microsoft Store
-  and the Recycle Bin (empty and full). They are drawn as vectors at the exact size, so they stay sharp from
-  100 % to 200 % scaling. Other apps keep their own icons, optionally on squircle plates (`plates = true`).
+  a light edge and soft shadows for Windows' own apps: File Explorer, the browser (Edge, Chrome, Firefox, Brave,
+  Opera, Vivaldi), Terminal / PowerShell / Command Prompt, Settings, Media Player, Photos, Mail and Outlook,
+  Notepad and Sticky Notes, Calculator, Microsoft Store and the Recycle Bin (empty and full). They are drawn as
+  vectors at the exact size, so they stay sharp from 100 % to 200 % scaling. Apps are recognized by their
+  program, Store ID or Start menu name in English and German (*File Explorer* / *Datei-Explorer*, *Command
+  Prompt* / *Eingabeaufforderung*, *Windows PowerShell*, *Settings* / *Einstellungen*, *Calculator* /
+  *Rechner*, ...). Other apps keep their own icons, optionally on squircle plates (`plates = true`).
+- **Your own icons:** PNG files in `%APPDATA%\AquaShell\icons` (*Settings → Appearance → Open Icon Folder…*)
+  replace the artwork of the matching app: `finder.png`, `safari.png`, `terminal.png`, `settings.png`,
+  `music.png`, `photos.png`, `mail.png`, `notes.png`, `calculator.png`, `app-store.png`, `trash.png`,
+  `trash-full.png`. They are scaled with high-quality bicubic filtering; square images of 256 px or more look
+  best. AquaShell does not ship Apple's icons: they are Apple's artwork and cannot be redistributed.
 
 ### AquaShell Settings
 
@@ -380,7 +390,8 @@ automatic. The tables below list every key with its default; the commented refer
 | --- | --- | --- |
 | `style` | `"standard"` | `"standard"`, `"clear"` (frosted), `"tinted"` (accent-colored) or `"dark"`. |
 | `plates` | `false` | Uniform rounded "squircle" plates behind every icon. |
-| `builtin_set` | `true` | AquaShell's own squircle icons for Windows' built-in apps and the Recycle Bin. |
+| `builtin_set` | `true` | AquaShell's own squircle icons for Windows' built-in apps, the common browsers and the Recycle Bin. |
+| `custom_dir` | `""` | Folder with your own PNG icons for these apps (`finder.png`, `safari.png`, `terminal.png`, ...). Empty: `%APPDATA%\AquaShell\icons`. |
 
 ### `[wallpaper]`
 

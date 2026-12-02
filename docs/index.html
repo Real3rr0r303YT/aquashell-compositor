@@ -46,7 +46,7 @@
         <p class="lede">A native Rust shell layer that gives Windows 10 and 11 a macOS Tahoe&#8209;style Liquid Glass menu bar, dock and app launcher, configured from one TOML file.</p>
         <p class="credit"><a href="https://www.tiktok.com/@3rr0r303YT" rel="noopener">Made by 3rr0r303YT on TikTok</a></p>
         <div class="actions">
-          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.9.0 for Windows (Installer .exe)</a>
+          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.9.1 for Windows (Installer .exe)</a>
           <a class="button button-secondary" href="https://github.com/Real3rr0r303YT/aquashell-compositor">View on GitHub</a>
         </div>
         <p class="download-note">Windows 10 (1903+) and 11, x64. Installs for your account only, no administrator rights. Find it afterwards by typing “AquaShell” into Windows Search. <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe">Direct link to aquashell-setup.exe</a> · <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/blob/main/CHANGELOG.md">What's new</a></p>
@@ -91,11 +91,18 @@
           </div>
           <ul class="specs">
             <li><strong>Behavior</strong> Magnification, running indicators, recent apps and optional auto-hide.</li>
-            <li><strong>Icons</strong> Original squircle artwork for Windows' own apps (File Explorer, Edge, Terminal, Settings, Media Player, Photos, Mail, Notepad, Calculator, Store, Recycle Bin), drawn as vectors so it stays sharp at 100–200 % scaling.</li>
+            <li><strong>Icons</strong> Original squircle artwork for Windows' own apps (File Explorer, the browser, Terminal, PowerShell and Command Prompt, Settings, Media Player, Photos, Mail, Notepad, Calculator, Store, Recycle Bin), drawn as vectors so it stays sharp at 100–200 % scaling. English and German app names are recognized.</li>
+            <li><strong>Your own icons</strong> Drop PNG files such as <code>finder.png</code>, <code>safari.png</code> or <code>terminal.png</code> into <code>%APPDATA%\AquaShell\icons</code> to replace the artwork of that app.</li>
             <li><strong>Right-click</strong> Keep in Dock, Remove from Dock, New Window, Quit. Empty the Recycle Bin from its own menu.</li>
             <li><strong>Settings</strong> <code>icon_size</code>, <code>magnification_scale</code>, <code>auto_hide_delay_ms</code>, <code>spacing</code>, <code>padding</code>, <code>corner_radius</code>, <code>floating_margin</code> and a <code>pinned_apps</code> list.</li>
           </ul>
         </article>
+
+        <figure class="screenshot screenshot-inline">
+          <img src="assets/aquashell-icons.png" width="1600" height="900" loading="lazy" decoding="async"
+               alt="The Applications Finder open over the desktop, and the dock with AquaShell's icons for File Explorer, Terminal, Settings, the browser, Mail, Notepad, Music, Photos, Calculator, Microsoft Store and the Recycle Bin. Command Prompt and Firefox in the grid use the same icons.">
+          <figcaption>AquaShell's icons in the dock and the Applications Finder.</figcaption>
+        </figure>
 
         <article class="feature" id="finder" aria-labelledby="f-finder">
           <div class="feature-text">

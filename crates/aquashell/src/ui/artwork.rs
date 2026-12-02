@@ -72,46 +72,135 @@ pub fn for_source(source: &str) -> Option<Art> {
     let file = s.rsplit(['\\', '/']).next().unwrap_or(&s);
     let has = |needle: &str| s.contains(needle);
     let stem = file.trim_end_matches(".lnk").trim_end_matches(".exe");
-    if file.ends_with(".lnk") && stem.starts_with("aquashell") {
+    if stem.starts_with("aquashell") {
         return Some(Art::AquaShell);
     }
+    let named = |names: &[&str]| names.contains(&stem);
     Some(
         if file == "explorer.exe"
-            || stem == "file explorer"
-            || stem == "explorer"
+            || named(FILES)
             || has("shell:mycomputerfolder")
+            || has("shell:::{20d04fe0")
         {
             Art::Files
-        } else if has("msedge") || has("microsoftedge") {
+        } else if has("msedge")
+            || has("microsoftedge")
+            || named(BROWSER_EXES)
+            || named(BROWSERS)
+            || stem.starts_with("firefox")
+        {
             Art::Browser
         } else if has("windowsterminal")
-            || file == "wt.exe"
-            || file == "cmd.exe"
-            || file == "powershell.exe"
-            || file == "pwsh.exe"
+            || named(TERMINAL_EXES)
+            || named(TERMINALS)
+            || ((stem.starts_with("windows powershell")
+                || stem.starts_with("powershell")
+                || stem.starts_with("developer powershell")
+                || stem.starts_with("developer command prompt"))
+                && !stem.contains("ise"))
         {
             Art::Terminal
-        } else if has("immersivecontrolpanel") || file == "systemsettings.exe" {
+        } else if has("immersivecontrolpanel")
+            || file == "systemsettings.exe"
+            || s.starts_with("path:ms-settings:")
+            || named(&["settings", "einstellungen"])
+        {
             Art::Settings
-        } else if has("zunemusic") || has("windowsmediaplayer") || file == "wmplayer.exe" {
+        } else if has("zunemusic")
+            || has("windowsmediaplayer")
+            || file == "wmplayer.exe"
+            || stem.starts_with("windows media player")
+            || named(&[
+                "media player",
+                "medienwiedergabe",
+                "medien-wiedergabe",
+                "music",
+                "musik",
+            ])
+        {
             Art::Music
-        } else if has("windows.photos") {
+        } else if has("windows.photos") || named(&["photos", "fotos"]) {
             Art::Photos
-        } else if has("windowscommunicationsapps") || has("outlookforwindows") || file == "olk.exe"
+        } else if has("windowscommunicationsapps")
+            || has("outlookforwindows")
+            || named(&["olk", "outlook", "mail", "thunderbird"])
         {
             Art::Mail
-        } else if file == "notepad.exe" || has("windowsnotepad") || has("microsoftstickynotes") {
+        } else if has("windowsnotepad")
+            || has("microsoftstickynotes")
+            || named(&[
+                "notepad",
+                "editor",
+                "notes",
+                "notizen",
+                "sticky notes",
+                "kurznotizen",
+            ])
+        {
             Art::Notes
-        } else if has("windowscalculator") || file == "calc.exe" {
+        } else if has("windowscalculator")
+            || named(&["calc", "calculatorapp", "calculator", "rechner"])
+        {
             Art::Calculator
-        } else if has("windowsstore") {
+        } else if has("windowsstore") || named(&["microsoft store", "store"]) {
             Art::Store
-        } else if file == "aquashell.exe" {
-            Art::AquaShell
         } else {
             return None;
         },
     )
+}
+
+/// File names (without `.lnk` / `.exe`) of File Explorer, in English and German.
+const FILES: &[&str] = &[
+    "file explorer",
+    "explorer",
+    "datei-explorer",
+    "windows explorer",
+    "this pc",
+    "dieser pc",
+];
+const BROWSER_EXES: &[&str] = &[
+    "chrome",
+    "firefox",
+    "brave",
+    "vivaldi",
+    "opera",
+    "librewolf",
+];
+const BROWSERS: &[&str] = &[
+    "microsoft edge",
+    "google chrome",
+    "brave",
+    "opera browser",
+    "vivaldi",
+];
+const TERMINAL_EXES: &[&str] = &["wt", "cmd", "powershell", "pwsh", "windowsterminal"];
+const TERMINALS: &[&str] = &[
+    "terminal",
+    "windows terminal",
+    "command prompt",
+    "eingabeaufforderung",
+];
+
+/// The file names AquaShell looks for in the custom icon folder
+/// (`[icons] custom_dir`), first match wins: the artwork's own name, then
+/// the name of the matching macOS app.
+pub fn file_names(art: Art) -> &'static [&'static str] {
+    match art {
+        Art::AquaShell => &["aquashell"],
+        Art::Files => &["files", "finder"],
+        Art::Browser => &["browser", "safari"],
+        Art::Terminal => &["terminal"],
+        Art::Settings => &["settings", "system-settings"],
+        Art::Music => &["music"],
+        Art::Photos => &["photos"],
+        Art::Mail => &["mail"],
+        Art::Notes => &["notes"],
+        Art::Calculator => &["calculator"],
+        Art::Store => &["store", "app-store"],
+        Art::TrashEmpty => &["trash-empty", "trash"],
+        Art::TrashFull => &["trash-full"],
+    }
 }
 
 /// Renders `art` as a premultiplied `size` x `size` bitmap.
@@ -645,5 +734,144 @@ mod tests {
             let opaque = b.px.iter().filter(|p| *p >> 24 > 200).count();
             assert!(opaque > 64 * 64 / 5, "{art:?} is nearly empty");
         }
+    }
+}
+
+#[cfg(test)]
+mod sheet {
+    use super::*;
+
+    #[test]
+    fn maps_english_and_german_names() {
+        let m = for_source;
+        let lnk =
+            |n: &str| format!(r"path:C:\ProgramData\Microsoft\Windows\Start Menu\Programs\{n}.lnk");
+        assert_eq!(m(&lnk("File Explorer")), Some(Art::Files));
+        assert_eq!(m(&lnk("Datei-Explorer")), Some(Art::Files));
+        assert_eq!(m(r"path:C:\Windows\explorer.exe"), Some(Art::Files));
+        assert_eq!(m(&lnk(r"System Tools\Command Prompt")), Some(Art::Terminal));
+        assert_eq!(m(&lnk("Eingabeaufforderung")), Some(Art::Terminal));
+        assert_eq!(
+            m(&lnk(r"Windows PowerShell\Windows PowerShell 5.1")),
+            Some(Art::Terminal)
+        );
+        assert_eq!(
+            m(&lnk(r"Windows PowerShell\Windows PowerShell ISE 5.1")),
+            None
+        );
+        assert_eq!(
+            m("app:Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+            Some(Art::Terminal)
+        );
+        assert_eq!(m(&lnk("Firefox")), Some(Art::Browser));
+        assert_eq!(m(&lnk("Firefox Privater Modus")), Some(Art::Browser));
+        assert_eq!(
+            m(r"path:C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            Some(Art::Browser)
+        );
+        assert_eq!(m(&lnk("Microsoft Edge")), Some(Art::Browser));
+        assert_eq!(
+            m("app:windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+            Some(Art::Settings)
+        );
+        assert_eq!(m("path:ms-settings:"), Some(Art::Settings));
+        assert_eq!(m(&lnk("Einstellungen")), Some(Art::Settings));
+        assert_eq!(
+            m(&lnk(r"Accessories\Windows Media Player Legacy")),
+            Some(Art::Music)
+        );
+        assert_eq!(
+            m("app:Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
+            Some(Art::Music)
+        );
+        assert_eq!(
+            m("app:Microsoft.Windows.Photos_8wekyb3d8bbwe!App"),
+            Some(Art::Photos)
+        );
+        assert_eq!(
+            m("app:Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows"),
+            Some(Art::Mail)
+        );
+        assert_eq!(
+            m("app:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            Some(Art::Notes)
+        );
+        assert_eq!(
+            m("app:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            Some(Art::Calculator)
+        );
+        assert_eq!(m(&lnk("Rechner")), Some(Art::Calculator));
+        assert_eq!(
+            m("app:Microsoft.WindowsStore_8wekyb3d8bbwe!App"),
+            Some(Art::Store)
+        );
+        assert_eq!(
+            m(&lnk(r"AquaShell\AquaShell-Einstellungen")),
+            Some(Art::AquaShell)
+        );
+        assert_eq!(m(r"path:C:\Apps\Code.exe"), None);
+        assert_eq!(m("app:SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), None);
+    }
+
+    /// Writes every icon at 128 px to the BMP named by `AQUASHELL_ICON_SHEET`
+    /// for a visual check: `cargo test -- --ignored icon_sheet`.
+    #[test]
+    #[ignore]
+    fn icon_sheet() {
+        let Ok(path) = std::env::var("AQUASHELL_ICON_SHEET") else {
+            return;
+        };
+        let all = [
+            Art::Files,
+            Art::Browser,
+            Art::Terminal,
+            Art::Settings,
+            Art::Music,
+            Art::Photos,
+            Art::Mail,
+            Art::Notes,
+            Art::Calculator,
+            Art::Store,
+            Art::TrashEmpty,
+            Art::TrashFull,
+            Art::AquaShell,
+        ];
+        let (cell, cols) = (144i32, 7i32);
+        let rows = (all.len() as i32 + cols - 1) / cols;
+        let (w, h) = (cell * cols, cell * rows);
+        let mut px = vec![0xFF5A6E8Cu32; (w * h) as usize];
+        for (i, art) in all.iter().enumerate() {
+            let b = render(*art, 128, Rgba::rgb(10, 132, 255));
+            let (ox, oy) = ((i as i32 % cols) * cell + 8, (i as i32 / cols) * cell + 8);
+            for y in 0..128 {
+                for x in 0..128 {
+                    let s = b.px[(y * 128 + x) as usize];
+                    let a = (s >> 24) as f32 / 255.0;
+                    let d = &mut px[((oy + y) * w + ox + x) as usize];
+                    let ch = |sh: u32| -> u32 {
+                        let sv = ((s >> sh) & 0xFF) as f32;
+                        let dv = ((*d >> sh) & 0xFF) as f32;
+                        ((sv + dv * (1.0 - a)).min(255.0) as u32) << sh
+                    };
+                    *d = 0xFF00_0000 | ch(16) | ch(8) | ch(0);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let size = 54 + px.len() as u32 * 4;
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&(-h).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&[0; 24]);
+        for p in px {
+            out.extend_from_slice(&p.to_le_bytes());
+        }
+        std::fs::write(path, out).unwrap();
     }
 }
