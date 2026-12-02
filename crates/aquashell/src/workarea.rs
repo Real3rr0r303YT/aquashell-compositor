@@ -60,15 +60,48 @@ pub struct SavedWorkArea {
     pub work: Rect,
 }
 
-/// Current work areas of every monitor.
+/// Current work areas of every monitor, *without* the space AquaShell's own
+/// app bars reserve: this is what must come back when AquaShell is gone.
+/// (The taskbar can be hidden by a config reload while the top bar is
+/// already registered; saving that work area verbatim would leave a dead
+/// strip at the top of the screen after quitting.)
 pub fn snapshot() -> Vec<SavedWorkArea> {
+    let ours = our_bars();
     monitors::all()
         .into_iter()
         .map(|m| SavedWorkArea {
             monitor: m.rect,
-            work: m.work,
+            work: without_ours(m.rect, m.work, &ours),
         })
         .collect()
+}
+
+/// Gives back the edges of `work` that only our app bars inset.
+pub fn without_ours(monitor: Rect, work: Rect, ours: &[(Edge, Rect)]) -> Rect {
+    let mut w = work;
+    for (edge, rect) in ours {
+        if !rect.intersects(&monitor) {
+            continue;
+        }
+        let target = target_edge(&monitor, *edge, ours);
+        let mut probe = monitor;
+        set_edge(&mut probe, *edge, target);
+        let current = inset(&w, &monitor, *edge);
+        if current > 0 && current == inset(&probe, &monitor, *edge) {
+            set_edge(&mut w, *edge, inset_to_coord(&monitor, *edge, 0));
+        }
+    }
+    w
+}
+
+/// Coordinate of `edge` inset by `by` pixels from the monitor edge.
+fn inset_to_coord(monitor: &Rect, edge: Edge, by: i32) -> i32 {
+    match edge {
+        Edge::Top => monitor.top + by,
+        Edge::Bottom => monitor.bottom - by,
+        Edge::Left => monitor.left + by,
+        Edge::Right => monitor.right - by,
+    }
 }
 
 /// Which edge of `monitor` a taskbar rectangle belongs to, and its thickness.
@@ -339,6 +372,22 @@ mod tests {
         let current = Rect::new(100, 0, 1920, 1032);
         let w = corrected(MON, current, &[(Edge::Bottom, 48)], &[]);
         assert_eq!(w, Rect::new(100, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn saved_work_area_excludes_our_bars() {
+        let topbar = (Edge::Top, Rect::new(0, 0, 1920, 30));
+        // Taskbar visible at the bottom, top bar registered at the top.
+        let work = Rect::new(0, 30, 1920, 1032);
+        assert_eq!(
+            without_ours(MON, work, &[topbar]),
+            Rect::new(0, 0, 1920, 1032)
+        );
+        // Nothing of ours registered: unchanged.
+        assert_eq!(without_ours(MON, work, &[]), work);
+        // A foreign bar that is thicker than ours is left alone.
+        let foreign = Rect::new(0, 80, 1920, 1032);
+        assert_eq!(without_ours(MON, foreign, &[topbar]), foreign);
     }
 
     #[test]
