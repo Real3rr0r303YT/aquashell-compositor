@@ -42,9 +42,15 @@ enum Section {
     General,
     Appearance,
     DockTopBar,
+    Gaming,
 }
 
-const SECTIONS: [Section; 3] = [Section::General, Section::Appearance, Section::DockTopBar];
+const SECTIONS: [Section; 4] = [
+    Section::General,
+    Section::Appearance,
+    Section::DockTopBar,
+    Section::Gaming,
+];
 
 impl Section {
     fn title(self) -> &'static str {
@@ -52,6 +58,7 @@ impl Section {
             Section::General => pick("General", "Allgemein"),
             Section::Appearance => pick("Appearance & Wallpaper", "Darstellung & Hintergrund"),
             Section::DockTopBar => pick("Dock & Top Bar", "Dock & Menüleiste"),
+            Section::Gaming => pick("Gaming", "Gaming"),
         }
     }
 }
@@ -66,6 +73,8 @@ enum Action {
     WallpaperEngine,
     ResetDefaults,
     OpenToml,
+    GameModeOn,
+    GameModeOff,
 }
 
 /// Where a control stores its value.
@@ -165,6 +174,26 @@ fn rows(section: Section, cfg: &Config) -> Vec<Row> {
                 Toggle(
                     Key("general", "show_login_screen_on_boot"),
                     cfg.general.show_login_screen_on_boot,
+                ),
+            ),
+            Item(
+                pick(
+                    "Ask for the password at sign-in",
+                    "Bei der Anmeldung nach dem Passwort fragen",
+                ),
+                Toggle(
+                    Key("general", "require_password_on_boot"),
+                    cfg.general.require_password_on_boot,
+                ),
+            ),
+            Item(
+                pick(
+                    "Ask for the password on the lock screen",
+                    "Auf dem Sperrbildschirm nach dem Passwort fragen",
+                ),
+                Toggle(
+                    Key("general", "require_password_on_lock"),
+                    cfg.general.require_password_on_lock,
                 ),
             ),
             Item(
@@ -347,6 +376,53 @@ fn rows(section: Section, cfg: &Config) -> Vec<Row> {
                     (Action::OpenToml, pick("Open TOML", "TOML öffnen")),
                 ]),
             ),
+        ],
+        Section::Gaming => vec![
+            Heading(pick("Game Mode", "Spielmodus")),
+            Item(
+                if crate::gaming::is_active() {
+                    pick("Game Mode is on", "Spielmodus ist aktiv")
+                } else {
+                    pick("Game Mode is off", "Spielmodus ist aus")
+                },
+                Buttons(vec![if crate::gaming::is_active() {
+                    (Action::GameModeOff, pick("Turn Off", "Ausschalten"))
+                } else {
+                    (Action::GameModeOn, pick("Turn On", "Einschalten"))
+                }]),
+            ),
+            Item(
+                pick(
+                    "Turn on automatically for fullscreen games",
+                    "Bei Vollbildspielen automatisch einschalten",
+                ),
+                Toggle(Key("gaming", "auto_enable"), cfg.gaming.auto_enable),
+            ),
+            Item(
+                pick(
+                    "Hide the top bar and the dock in games",
+                    "Menüleiste und Dock in Spielen ausblenden",
+                ),
+                Toggle(Key("gaming", "hide_bars"), cfg.gaming.hide_bars),
+            ),
+            Item(
+                pick(
+                    "Run the game at high priority",
+                    "Spiel mit hoher Priorität ausführen",
+                ),
+                Toggle(Key("gaming", "boost_priority"), cfg.gaming.boost_priority),
+            ),
+            Item(
+                pick(
+                    "Show the Game Mode pill",
+                    "Spielmodus-Hinweis anzeigen",
+                ),
+                Toggle(Key("gaming", "show_pill"), cfg.gaming.show_pill),
+            ),
+            Note(pick(
+                "While Game Mode is on, Wi-Fi and Bluetooth polling, wallpaper sampling and the Start menu replacement pause. The game's priority is restored on Alt+Tab.",
+                "Im Spielmodus pausieren WLAN- und Bluetooth-Abfragen, die Hintergrundbild-Analyse und der Startmenü-Ersatz. Die Priorität des Spiels wird bei Alt+Tab zurückgesetzt.",
+            )),
         ],
     }
 }
@@ -867,6 +943,10 @@ fn click(hit: Hit) {
                 redraw();
             }
             Action::OpenToml => crate::app::open_config(),
+            Action::GameModeOn | Action::GameModeOff => {
+                crate::gaming::switch(Some(action == Action::GameModeOn));
+                redraw();
+            }
         },
     }
 }

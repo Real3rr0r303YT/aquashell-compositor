@@ -153,7 +153,7 @@ pub fn shell_open(target: &str, args: Option<&str>) -> bool {
     ok
 }
 
-fn reg_dword(
+pub(crate) fn reg_dword(
     root: windows_sys::Win32::System::Registry::HKEY,
     key: &str,
     value: &str,

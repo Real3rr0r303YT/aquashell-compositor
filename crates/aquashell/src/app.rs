@@ -113,8 +113,11 @@ pub fn run(config_path: PathBuf) -> i32 {
     // At sign-in the login screen comes first, before anything else is
     // created, so the desktop is never shown unlocked.
     let boot_lock = first_in_session && cfg.general.show_login_screen_on_boot;
-    if boot_lock || FORCE_LOCK.load(Ordering::SeqCst) {
+    if boot_lock {
         log::info!("showing the login screen");
+        ui::lockscreen::show_boot();
+    } else if FORCE_LOCK.load(Ordering::SeqCst) {
+        log::info!("showing the lock screen");
         ui::lockscreen::show();
     }
     crate::apps::refresh();
@@ -153,6 +156,12 @@ pub fn run(config_path: PathBuf) -> i32 {
     }
     unsafe {
         SetTimer(core, TIMER_CONFIG, 1000, None);
+        SetTimer(
+            core,
+            crate::gaming::TIMER_GAMING,
+            crate::gaming::INTERVAL_MS,
+            None,
+        );
         // The work area settles shortly after the taskbar/app bars change.
         SetTimer(core, TIMER_LAYOUT, 800, None);
     }
@@ -181,6 +190,7 @@ pub fn shutdown() {
         return;
     }
     log::info!("shutting down");
+    crate::gaming::shutdown();
     startmenu::shutdown();
     let core = core_hwnd();
     hotkeys::unregister_all(core);
@@ -487,6 +497,10 @@ fn handle_command(cmd: Command, arg: &str) -> String {
             ui::settings::show();
             ok_reply("")
         }
+        Command::Gaming => match crate::gaming::command(arg) {
+            Ok(msg) => ok_reply(&msg),
+            Err(e) => err_reply(&e),
+        },
         Command::Lock => {
             ui::lockscreen::show();
             ok_reply("")
@@ -592,6 +606,7 @@ unsafe extern "system" fn core_wndproc(
                 actions::TIMER_ANIM => actions::tick(),
                 rules::TIMER_RULES => rules::tick(),
                 TIMER_CONFIG => reload_config(false),
+                crate::gaming::TIMER_GAMING => crate::gaming::tick(),
                 TIMER_SHELL_RESTART => on_shell_restart(),
                 TIMER_LAYOUT => {
                     KillTimer(h, TIMER_LAYOUT);
@@ -651,7 +666,7 @@ unsafe extern "system" fn core_wndproc(
                 SetTimer(h, TIMER_LAYOUT, 300, None);
             }
             if wparam == SPI_SETDESKWALLPAPER as usize {
-                crate::wallpaper::resample(&config::current());
+                crate::gaming::wallpaper_changed();
             }
             if setting_name(lparam) == "ImmersiveColorSet" {
                 ui::refresh_theme();

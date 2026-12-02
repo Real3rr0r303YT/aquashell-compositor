@@ -30,6 +30,7 @@ mod dockpins;
 mod dockstate;
 mod docksys;
 pub mod finder;
+pub mod gamepill;
 pub mod glass;
 pub mod glyphs;
 pub mod icons;

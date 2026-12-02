@@ -21,7 +21,8 @@
 //! All artwork is original and drawn as vectors at the requested size, so
 //! it stays sharp at every scale from 100 % to 200 % and beyond: a squircle
 //! with a vertical depth gradient, a light edge on top, a soft shadow and a
-//! simple white symbol.
+//! simple white symbol. Files uses a two-tone plate (light and deep blue,
+//! split by a soft wave) and Terminal a dark plate with a `>_` prompt.
 
 use super::canvas::{Bitmap, Canvas, Rgba};
 use super::glyphs::{polyline, raster};
@@ -124,6 +125,9 @@ pub fn render(art: Art, size: i32, accent: Rgba) -> Bitmap {
             let m = s * 0.08;
             let w = s - 2.0 * m;
             plate(&mut c, m, w, top, bottom);
+            if art == Art::Files {
+                two_tone(&mut c, m, w);
+            }
             symbol(&mut c, art, m, w, accent);
         }
     }
@@ -138,7 +142,7 @@ fn colors(art: Art, accent: Rgba) -> (Rgba, Rgba) {
     let hex = |s: &str| Rgba::parse(s).unwrap_or(Rgba::WHITE);
     match art {
         Art::AquaShell => (accent.mix(Rgba::WHITE, 0.45), accent.mix(Rgba::BLACK, 0.2)),
-        Art::Files => (hex("#6ccbff"), hex("#1f6fe0")),
+        Art::Files => (hex("#9ddcff"), hex("#4aa6f2")),
         Art::Browser => (hex("#ffffff"), hex("#dfe6ef")),
         Art::Terminal => (hex("#4a4c52"), hex("#1b1c20")),
         Art::Settings => (hex("#b9bec7"), hex("#6d737e")),
@@ -150,6 +154,37 @@ fn colors(art: Art, accent: Rgba) -> (Rgba, Rgba) {
         Art::Store => (hex("#3fc2ff"), hex("#1559e6")),
         Art::TrashEmpty | Art::TrashFull => (hex("#e8ebef"), hex("#b8bec8")),
     }
+}
+
+/// Signed distance to a rounded rectangle centred at `(cx, cy)`.
+fn sd_rrect(px: f32, py: f32, cx: f32, cy: f32, half: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (half - r);
+    let qy = (py - cy).abs() - (half - r);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.0) - r
+}
+
+/// The deep blue right half of the two-tone Files plate, separated from the
+/// light half by a gentle wave.
+fn two_tone(c: &mut Canvas, m: f32, w: f32) {
+    let r = w * 0.225;
+    let (cx, cy, half) = (m + w / 2.0, m + w / 2.0, w / 2.0);
+    let deep = Rgba::parse("#1d63dc").unwrap_or(Rgba::WHITE);
+    let amp = w * 0.035;
+    let edge = move |py: f32| cx + w * 0.04 + amp * ((py - m) / w * std::f32::consts::TAU).sin();
+    raster(c, m, m, w, w, deep.alpha(0.92), |px, py| {
+        sd_rrect(px, py, cx, cy, half, r).max(edge(py) - px)
+    });
+    // Keep the sheen on top of both halves.
+    c.fill_rrect_vgrad(
+        m,
+        m,
+        w,
+        w * 0.45,
+        r,
+        Rgba::WHITE.alpha(0.14),
+        Rgba::WHITE.alpha(0.0),
+    );
 }
 
 /// Squircle with depth gradient, top light edge and soft shadow.
@@ -188,25 +223,34 @@ fn symbol(c: &mut Canvas, art: Art, m: f32, w: f32, accent: Rgba) {
     match art {
         Art::AquaShell => super::topbar::draw_logo(c, cx, cy, 26.0 * u, white.alpha(0.9)),
         Art::Files => {
-            // Folder: tab and body.
-            let (x, y) = (cx - 32.0 * u, cy - 22.0 * u);
-            c.fill_rrect(x, y, 28.0 * u, 14.0 * u, 4.0 * u, white.alpha(0.75));
+            // A white folder across both halves of the plate.
+            let (x, y) = (cx - 30.0 * u, cy - 21.0 * u);
+            c.shadow_rrect(
+                x,
+                y + 10.0 * u,
+                60.0 * u,
+                40.0 * u,
+                6.0 * u,
+                3.0 * u,
+                Rgba::BLACK.alpha(0.18),
+            );
+            c.fill_rrect(x, y, 26.0 * u, 14.0 * u, 4.0 * u, white.alpha(0.8));
             c.fill_rrect_vgrad(
                 x,
                 y + 8.0 * u,
-                64.0 * u,
-                44.0 * u,
+                60.0 * u,
+                40.0 * u,
                 6.0 * u,
                 white,
-                hex("#dceeff"),
+                hex("#e4f1ff"),
             );
             c.fill_rrect(
-                x + 10.0 * u,
-                y + 22.0 * u,
-                44.0 * u,
+                x + 9.0 * u,
+                y + 21.0 * u,
+                42.0 * u,
                 3.5 * u,
                 1.75 * u,
-                hex("#1f6fe0").alpha(0.35),
+                hex("#1d63dc").alpha(0.4),
             );
         }
         Art::Browser => {
@@ -234,6 +278,19 @@ fn symbol(c: &mut Canvas, art: Art, m: f32, w: f32, accent: Rgba) {
             }
         }
         Art::Terminal => {
+            // A lighter title strip with three small dots, then the prompt.
+            let strip = m + 20.0 * u;
+            raster(c, m, m, w, 20.0 * u, white.alpha(0.08), |px, py| {
+                sd_rrect(px, py, cx, cy, w / 2.0, w * 0.225).max(py - strip)
+            });
+            for (i, k) in [-30.0f32, -21.0, -12.0].iter().enumerate() {
+                c.fill_circle(
+                    cx + k * u,
+                    cy - 38.0 * u,
+                    3.0 * u,
+                    white.alpha(0.35 + 0.1 * i as f32),
+                );
+            }
             let green = hex("#5df28a");
             let lw = 6.0 * u;
             polyline(

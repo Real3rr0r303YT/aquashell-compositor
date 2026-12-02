@@ -102,6 +102,8 @@ pub enum Command {
     Power,
     /// Start an app, shortcut, AppUserModelID, file or URL.
     Open,
+    /// Game Mode: `on`, `off`, `toggle`, `status`.
+    Gaming,
     Quit,
 }
 
@@ -177,6 +179,10 @@ impl Command {
             "open <.exe | .lnk | AppUserModelID | file | URL> (works without Explorer)",
         ),
         (
+            Command::Gaming,
+            "gaming on | off | toggle | status (Game Mode)",
+        ),
+        (
             Command::Quit,
             "Exit AquaShell safely and restore the taskbar",
         ),
@@ -216,6 +222,7 @@ impl Command {
             Command::Lock => "lock",
             Command::Power => "power",
             Command::Open => "open",
+            Command::Gaming => "gaming",
             Command::Quit => "quit",
         }
     }

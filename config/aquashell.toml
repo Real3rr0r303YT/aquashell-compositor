@@ -38,6 +38,16 @@ setup_done = false
 # Windows lock.
 show_login_screen_on_boot = true
 
+# Ask for the Windows password on that login screen at sign-in. Windows has
+# already checked your password, PIN or Windows Hello by then, so by default
+# a click or Enter unlocks it.
+require_password_on_boot = false
+
+# Ask for the password when the lock screen is opened later (aquashellctl
+# lock, the menu, aquashell --lock). Accounts that sign in with a PIN or
+# Windows Hello only use the "PIN or Windows Hello" button.
+require_password_on_lock = true
+
 # Hide the native Windows taskbar while AquaShell runs. It is ALWAYS
 # restored on exit, on crash and even when the process is killed.
 hide_taskbar = false
@@ -271,6 +281,22 @@ control_center = "ctrl+alt+o"
 #   action = any aquashellctl command (see `aquashellctl --help`),
 #            "exec" (start a program, arg = command line) or
 #            "open" (open a file, folder or URL, arg = target).
+[gaming]
+# Game Mode: while it is on, the top bar and the dock hide for fullscreen
+# games, the game in front runs at high priority (restored on Alt+Tab),
+# Wi-Fi/Bluetooth polling and wallpaper sampling pause, and the Start menu
+# replacement steps aside. Switch it by hand in the Control Center, in
+# Settings > Gaming or with `aquashellctl gaming on|off|toggle|status`.
+
+# Turn Game Mode on automatically while a fullscreen game is in front.
+auto_enable = true
+# Raise the game's priority to "High" while it is in front.
+boost_priority = true
+# Hide the top bar and the dock while a fullscreen game is in front.
+hide_bars = true
+# Show the short "Game Mode On" pill when Game Mode switches.
+show_pill = true
+
 [[bind]]
 keys = "ctrl+alt+1"
 action = "exec"

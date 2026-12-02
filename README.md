@@ -8,14 +8,16 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**[Download v0.6.0 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
+**[Download v0.8.0 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
 [Changelog](CHANGELOG.md) · [Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
 
 [Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT) · [Buy Me a Coffee](https://buymeacoffee.com/3rr0r303YT)
 
 ![AquaShell on Windows 11: the glass menu bar, the dock with AquaShell's squircle icons and the AquaShell Settings window](docs/assets/aquashell-desktop.png)
 
-![Left: the Applications Finder, a paged grid of every installed app. Right: the AquaShell lock screen with clock, avatar, password field and power buttons](docs/assets/aquashell-finder-lockscreen.png)
+![Left: the Applications Finder, a paged grid of every installed app. Right: the AquaShell lock screen with clock, avatar, password field, the PIN or Windows Hello button and power buttons](docs/assets/aquashell-finder-lockscreen.png)
+
+![The Control Center with the Game Mode tile switched on, and the Game Mode On pill at the top of the screen](docs/assets/aquashell-gamemode.png)
 
 ## Contents
 
@@ -49,8 +51,22 @@ app launcher, configured from one TOML file.
 - On the right: Wi-Fi (SSID, network list, on/off), Bluetooth (radio, devices), volume, battery, Spotlight,
   Control Center and a clock such as `Tue Dec 1  10:02 PM`.
 - Modules can be reordered or removed with `modules_left` and `modules_right`.
-- **Control Center:** glass tiles for Wi-Fi, Bluetooth, Appearance (Auto / Light / Dark / Clear) and Glass Blur,
-  plus brightness and volume sliders.
+- **Control Center:** glass tiles for Wi-Fi, Bluetooth, Glass Blur, Game Mode and Appearance (Auto / Light /
+  Dark / Clear), plus brightness and volume sliders.
+
+### Game Mode
+
+- Turns on by itself while a fullscreen game is in the foreground (`[gaming] auto_enable = true`), or by hand
+  from the Control Center tile, *Settings → Gaming* or `aquashellctl gaming on|off|toggle|status`.
+- A game is a window that covers its whole monitor and is not part of the desktop, a browser or a video player.
+- While it is on:
+  - the top bar and the dock hide while the game is in front;
+  - the game runs at high priority (`HIGH_PRIORITY_CLASS`), and its previous priority comes back on Alt+Tab or
+    when Game Mode ends;
+  - Wi-Fi and Bluetooth polling and wallpaper color sampling pause, and the hidden bars stop redrawing;
+  - the Start menu replacement (`intercept_start_menu`) pauses, so the Windows key behaves as in the game.
+- A short glass pill, *Game Mode On*, confirms the switch. It is skipped over exclusive Direct3D fullscreen,
+  where any window on top could make the game minimize.
 
 ### Dock
 
@@ -84,11 +100,22 @@ app launcher, configured from one TOML file.
   and the creator credit.
 - **Login screen at sign-in:** with `mode = "replace_shell"` and `show_login_screen_on_boot = true` (the
   default), the lock screen is the first thing AquaShell shows when Windows starts it at sign-in, before the
-  dock, the top bar and the desktop. The dock and the top bar stay hidden until it is unlocked.
-- The password is checked with `LogonUserW` on a worker thread and wiped from memory after every attempt.
+  dock, the top bar and the desktop. The dock and the top bar stay hidden until it is unlocked. Windows has
+  already checked your password, PIN or Windows Hello at that point, so a click or Enter unlocks it; set
+  `require_password_on_boot = true` to ask for the password there too.
+- **Password check:** on a worker thread with `LogonUserW`, in up to two forms so a typo costs at most two
+  attempts against the account lockout policy: the local account name on this PC, then, after "wrong user name
+  or password", the Microsoft account (`MicrosoftAccount\name@example.com`) or the work account's user
+  principal name. If Windows accepts the password but refuses the interactive logon type, it is checked again
+  as an unlock and as a network logon. The Win32 error codes are logged, the password never is, and it is
+  wiped from memory after every attempt. Enter, Ctrl+Enter and pasted line breaks never become part of the
+  password, and a hint shows while Caps Lock is on.
+- **PIN and Windows Hello:** a PIN, face or fingerprint cannot be checked by an app. The *Use PIN or Windows
+  Hello* button locks Windows (`LockWorkStation`); after you unlock Windows with your PIN or Hello, the AquaShell
+  lock screen unlocks too (`WTS_SESSION_UNLOCK`). On PCs that only allow Windows Hello sign-in for Microsoft
+  accounts the button is highlighted.
 - It is a privacy screen in front of your desktop, not a replacement for the Windows lock: Ctrl+Alt+Del still
-  reaches Windows, and *Lock Screen* / Win+L keep using the real Windows lock. Accounts that sign in with a PIN
-  or Windows Hello use the *Windows sign-in* link, which hands over to the Windows lock screen.
+  reaches Windows, and *Lock Screen* / Win+L keep using the real Windows lock.
 
 ### Applications Finder
 
@@ -175,8 +202,8 @@ AquaShell is written in Rust against the Win32 API. There is no Electron and no 
 
 | | |
 | --- | --- |
-| `aquashell.exe` | ≈ 2.3 MB (v0.6 release build) |
-| `aquashellctl.exe` | ≈ 0.4 MB (v0.6 release build) |
+| `aquashell.exe` | ≈ 2.3 MB (v0.8 release build) |
+| `aquashellctl.exe` | ≈ 0.4 MB (v0.8 release build) |
 | Memory | ≈ 63 MB working set (≈ 28 MB private) with the Applications Finder open, plus a ≈ 9 MB watchdog process (measured with v0.3 on Windows 11, 1920×1080) |
 
 ## Requirements
@@ -282,11 +309,22 @@ automatic. The tables below list every key with its default; the commented refer
 | `mode` | `"overlay"` | `"overlay"` keeps Explorer; `"replace_shell"` makes AquaShell this user's shell (HKCU only) from the next sign-in. |
 | `setup_done` | `false` | The setup wizard opens on start while this is `false`. |
 | `show_login_screen_on_boot` | `true` | With `mode = "replace_shell"`: show the login screen first when AquaShell starts at sign-in. Replaces `lock_on_start` from 0.5, which is now ignored. |
+| `require_password_on_boot` | `false` | Ask for the password on that login screen. By default a click or Enter unlocks it, because Windows has just signed you in. |
+| `require_password_on_lock` | `true` | Ask for the password when the lock screen is opened later (`aquashellctl lock`, `aquashell --lock`). With `false` a click unlocks it. |
 | `hide_taskbar` | `false` | Hide the native taskbar while AquaShell runs. Always restored on exit, crash or kill. |
 | `intercept_start_menu` | `false` | A lone press of the Windows key opens the Applications Finder instead of Start. |
 | `intercept_ctrl_esc` | `true` | Also replace Ctrl+Esc (the other Start menu shortcut). |
 | `show_support_link` | `true` | Show "Support on Buy Me a Coffee" in the AquaShell menu and About card. |
 | `log_level` | `"info"` | `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`. |
+
+### `[gaming]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `auto_enable` | `true` | Turn Game Mode on while a fullscreen game is in the foreground. |
+| `boost_priority` | `true` | Run the game in front at high priority; restored on Alt+Tab and when Game Mode ends. |
+| `hide_bars` | `true` | Hide the top bar and the dock while a fullscreen game is in front. |
+| `show_pill` | `true` | Show the *Game Mode On* / *Game Mode Off* pill when Game Mode switches. |
 
 ### `[appearance]`
 
@@ -548,6 +586,7 @@ aquashellctl --help | --version | --about
 | `lock` | Show the AquaShell lock screen |
 | `power` | power restart \| shutdown \| logout (asks first, 60 s countdown) |
 | `open` | open *program, shortcut, AppUserModelID, file or URL*: starts it through AquaShell's launch pipeline, also without Explorer |
+| `gaming` | gaming on \| off \| toggle \| status: switch Game Mode or show its state |
 | `quit` | Exit AquaShell safely and restore the taskbar |
 
 Window commands act on the focused window. When typed into a terminal, that is the terminal itself, so they
@@ -621,9 +660,10 @@ It probably runs as administrator. Windows does not let normal programs control 
 
 ## Contributing
 
-Issues and pull requests are welcome. Please keep code comments, UI text and documentation in English, run
-`cargo fmt`, `cargo clippy --workspace` and `cargo test --workspace` before submitting, and add the GPLv3
-header to new source files.
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Please keep code comments, UI
+text and documentation in English, run `cargo fmt`, `cargo clippy --workspace` and `cargo test --workspace`
+before submitting, and add the GPLv3 header to new source files. Every release updates this README and the
+website (`docs/`) together with the code; CI checks it with `scripts/check-docs.ps1`.
 
 ## License
 
