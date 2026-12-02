@@ -106,6 +106,17 @@ pub fn run(config_path: PathBuf) -> i32 {
 
     ui::refresh_theme();
     log::info!("glass: {}", ui::glass::backend(ui::theme().blur));
+    // Started by Windows as this user's shell (no Explorer)?
+    let as_shell =
+        cfg.general.mode == "replace_shell" && !aquashell_ipc::shell::explorer_shell_running();
+    let first_in_session = as_shell && crate::session::first_start_in_session();
+    // At sign-in the login screen comes first, before anything else is
+    // created, so the desktop is never shown unlocked.
+    let boot_lock = first_in_session && cfg.general.show_login_screen_on_boot;
+    if boot_lock || FORCE_LOCK.load(Ordering::SeqCst) {
+        log::info!("showing the login screen");
+        ui::lockscreen::show();
+    }
     crate::apps::refresh();
     wm::scan();
     wm::install_hooks();
@@ -129,12 +140,12 @@ pub fn run(config_path: PathBuf) -> i32 {
         crate::safety::spawn_watchdog();
         ui::desktop::create();
     }
-    let lock_now = FORCE_LOCK.load(Ordering::SeqCst)
-        || (cfg.general.lock_on_start
-            && cfg.general.mode == "replace_shell"
-            && !aquashell_ipc::shell::explorer_shell_running());
-    if lock_now {
-        ui::lockscreen::show();
+    if first_in_session {
+        crate::session::signal_shell_ready();
+        crate::session::run_startup_apps();
+    }
+    if boot_lock || FORCE_LOCK.load(Ordering::SeqCst) {
+        // Already shown above.
     } else if !cfg.general.setup_done || FORCE_SETUP.load(Ordering::SeqCst) {
         ui::setup::show();
     } else if FORCE_SETTINGS.load(Ordering::SeqCst) {
@@ -182,6 +193,9 @@ pub fn shutdown() {
     dock::destroy();
     topbar::destroy();
     crate::taskbar::restore();
+    // Give up the shell window first, so a restarted Explorer becomes the
+    // shell again instead of opening a folder window.
+    ui::desktop::destroy();
     crate::shellmode::on_exit();
     log::info!("goodbye");
     log::logger().flush();
@@ -192,7 +206,12 @@ pub fn shutdown() {
 // ---------------------------------------------------------------------------
 
 fn apply_taskbar(cfg: &Config) {
-    crate::taskbar::apply(cfg.general.hide_taskbar);
+    crate::taskbar::apply(wants_hidden_taskbar(cfg));
+}
+
+/// Explorer started as the app host in shell mode never shows its taskbar.
+fn wants_hidden_taskbar(cfg: &Config) -> bool {
+    cfg.general.hide_taskbar || crate::launch::app_host_started()
 }
 
 fn register_hotkeys(cfg: &Config) {
@@ -322,12 +341,12 @@ pub fn run_hotkey(action: HotkeyAction) {
         }
         HotkeyAction::Exec(cmdline) => {
             let (prog, args) = split_command(&cmdline);
-            if !os::shell_open(&prog, args.as_deref()) {
+            if crate::launch::open(&prog, args.as_deref()).is_err() {
                 topbar::show_status(format!("Could not start {prog}"));
             }
         }
         HotkeyAction::Open(target) => {
-            if !os::shell_open(&target, None) {
+            if crate::launch::open(&target, None).is_err() {
                 topbar::show_status(format!("Could not open {target}"));
             }
         }
@@ -479,6 +498,22 @@ fn handle_command(cmd: Command, arg: &str) -> String {
             }
             None => err_reply("use: power restart | shutdown | logout"),
         },
+        Command::Open => {
+            if arg.trim().is_empty() {
+                return err_reply("use: open <program, shortcut, AppUserModelID, file or URL>");
+            }
+            // A path with spaces may arrive unquoted: take it whole.
+            let whole = arg.trim().trim_matches('"');
+            let (target, args) = if std::path::Path::new(whole).exists() {
+                (whole.to_string(), None)
+            } else {
+                split_command(arg.trim())
+            };
+            match crate::launch::open(&target, args.as_deref()) {
+                Ok(how) => ok_reply(&how),
+                Err(e) => err_reply(&e),
+            }
+        }
         Command::Shell => match crate::shellmode::command(arg) {
             Ok(msg) => ok_reply(&msg),
             Err(e) => err_reply(&e),
@@ -515,7 +550,7 @@ fn wallpaper_command(arg: &str) -> String {
 fn on_shell_restart() {
     log::warn!("Explorer restarted - re-applying taskbar and app bar state");
     unsafe { KillTimer(core_hwnd(), TIMER_SHELL_RESTART) };
-    if config::current().general.hide_taskbar {
+    if wants_hidden_taskbar(&config::current()) {
         crate::taskbar::hide();
     }
     topbar::on_shell_restart();
@@ -593,6 +628,10 @@ unsafe extern "system" fn core_wndproc(
             // New wallpaper colors: re-tint every glass surface.
             ui::refresh_theme();
             ui::invalidate_all();
+            Some(0)
+        }
+        crate::launch::WM_APP_HOST => {
+            crate::launch::on_host_request(lparam);
             Some(0)
         }
         WM_APP_CATALOG => {

@@ -23,10 +23,15 @@
 //! `aquashellctl shell restore-explorer` or `aquashell --restore-explorer`
 //! (both can be run from Task Manager: Ctrl+Shift+Esc > Run new task).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Registry key (under HKCU) that holds the per-user shell override.
 pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+
+/// Title of the invisible `Shell_TrayWnd` AquaShell creates when it is the
+/// shell. Explorer only takes over as the shell while no `Shell_TrayWnd`
+/// exists, and AquaShell's own checks skip a window with this title.
+pub const TRAY_STAND_IN_TITLE: &str = "AquaShell Tray Stand-in";
 
 /// The registry value written for `exe`: the quoted executable path.
 pub fn shell_value(exe: &Path) -> String {
@@ -38,14 +43,32 @@ pub fn is_aquashell(value: &str) -> bool {
     value.to_ascii_lowercase().contains("aquashell.exe")
 }
 
+/// Where the installer puts `aquashell.exe`, for a `%LocalAppData%`.
+pub fn installed_exe_in(local_app_data: &Path) -> PathBuf {
+    local_app_data.join(r"Programs\AquaShell\aquashell.exe")
+}
+
+/// The installed `aquashell.exe`, if it exists.
+pub fn installed_exe() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(installed_exe_in(Path::new(&base))).filter(|p| p.is_file())
+}
+
+/// The executable to register as the shell: the installed copy when there
+/// is one, otherwise the running executable.
+pub fn preferred_shell_exe(current: &Path, installed: Option<&Path>) -> PathBuf {
+    installed.unwrap_or(current).to_path_buf()
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
         RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowTextW};
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -117,10 +140,32 @@ mod imp {
         }
     }
 
+    /// Explorer's taskbar window (`Shell_TrayWnd`), skipping AquaShell's
+    /// stand-in.
+    pub fn explorer_tray() -> Option<HWND> {
+        let class = wide("Shell_TrayWnd");
+        let mut prev: HWND = std::ptr::null_mut();
+        for _ in 0..16 {
+            let h = unsafe {
+                FindWindowExW(std::ptr::null_mut(), prev, class.as_ptr(), std::ptr::null())
+            };
+            if h.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 64];
+            let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
+            let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+            if title != TRAY_STAND_IN_TITLE {
+                return Some(h);
+            }
+            prev = h;
+        }
+        None
+    }
+
     /// True while Explorer's taskbar (the desktop shell) is running.
     pub fn explorer_shell_running() -> bool {
-        let class = wide("Shell_TrayWnd");
-        !unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }.is_null()
+        explorer_tray().is_some()
     }
 
     /// Starts `explorer.exe` when no Explorer shell is running.
@@ -182,5 +227,17 @@ mod tests {
         assert!(v.starts_with('"') && v.ends_with('"'));
         assert!(is_aquashell(&v));
         assert!(!is_aquashell("explorer.exe"));
+    }
+
+    #[test]
+    fn installed_copy_is_preferred() {
+        let installed = installed_exe_in(Path::new(r"C:\Users\me\AppData\Local"));
+        assert_eq!(
+            installed,
+            Path::new(r"C:\Users\me\AppData\Local\Programs\AquaShell\aquashell.exe")
+        );
+        let dev = Path::new(r"C:\src\aqs\target\release\aquashell.exe");
+        assert_eq!(preferred_shell_exe(dev, Some(&installed)), installed);
+        assert_eq!(preferred_shell_exe(dev, None), dev);
     }
 }

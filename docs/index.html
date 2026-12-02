@@ -41,12 +41,12 @@
     <!-- Hero -->
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="wrap">
-        <p class="eyebrow">Version 0.5 · Windows 10 and 11 · GPLv3</p>
+        <p class="eyebrow">Version 0.6 · Windows 10 and 11 · GPLv3</p>
         <h1 id="hero-title">AquaShell Compositor</h1>
         <p class="lede">A native Rust shell layer that gives Windows 10 and 11 a macOS Tahoe&#8209;style Liquid Glass menu bar, dock and app launcher, configured from one TOML file.</p>
         <p class="credit"><a href="https://www.tiktok.com/@3rr0r303YT" rel="noopener">Made by 3rr0r303YT on TikTok</a></p>
         <div class="actions">
-          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.5.0 for Windows (Installer .exe)</a>
+          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.6.0 for Windows (Installer .exe)</a>
           <a class="button button-secondary" href="https://github.com/Real3rr0r303YT/aquashell-compositor">View on GitHub</a>
         </div>
         <p class="download-note">Windows 10 (1903+) and 11, x64. Installs for your account only, no administrator rights. Find it afterwards by typing “AquaShell” into Windows Search. <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe">Direct link to aquashell-setup.exe</a> · <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/blob/main/CHANGELOG.md">What's new</a></p>
@@ -54,7 +54,7 @@
       <div class="wrap wrap-wide">
         <figure class="screenshot">
           <img src="assets/aquashell-desktop.png" width="1920" height="1080"
-               alt="AquaShell 0.5 on Windows 11: the glass menu bar, the dock with AquaShell's squircle icons and the AquaShell Settings window open on the Appearance page."
+               alt="AquaShell on Windows 11: the glass menu bar, the dock with AquaShell's squircle icons and the AquaShell Settings window open on the Appearance page."
                decoding="async" fetchpriority="high">
           <figcaption>AquaShell Settings, the menu bar and the dock. Captured on Windows 11 at 1920×1080.</figcaption>
         </figure>
@@ -122,7 +122,7 @@
           </div>
           <ul class="specs">
             <li><strong>Settings</strong> Language, mode, start at sign-in, appearance, glass blur, icon style, wallpaper, dock position, size, magnification, spacing, radius, top bar modules, Reset to Defaults and Open TOML.</li>
-            <li><strong>Lock screen</strong> <code>aquashell --lock</code>. The password is checked with <code>LogonUserW</code>. It is a privacy screen; Win+L still uses the Windows lock, and PIN or Windows Hello users hand over to it.</li>
+            <li><strong>Lock screen</strong> <code>aquashell --lock</code>. The password is checked with <code>LogonUserW</code>. In shell mode it is the first thing you see after signing in, before the dock and the desktop. It is a privacy screen; Win+L still uses the Windows lock, and PIN or Windows Hello users hand over to it.</li>
           </ul>
         </article>
 
@@ -282,7 +282,7 @@ adapt_glass = true</code></pre>
             <p>The first start opens a short setup. Choose English or Deutsch for menus and panels, then a mode:</p>
             <dl class="restore-list">
               <div><dt>Overlay (recommended)</dt><dd>Explorer keeps running. AquaShell hides the taskbar and shows the top bar, dock and Applications Finder. Quitting puts everything back.</dd></div>
-              <div><dt>Replace Windows Explorer</dt><dd>AquaShell becomes your shell from the next sign-in, for your account only (<code>HKCU</code>, never <code>HKLM</code>). AquaShell then draws the desktop and its right-click menu itself. Undo with <em>Restore Windows Explorer</em>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> or <code>aquashell --restore-explorer</code>; if AquaShell ever crashes in this mode, a watchdog gives the session back to Explorer.</dd></div>
+              <div><dt>Replace Windows Explorer</dt><dd>AquaShell becomes your shell from the next sign-in, for your account only (<code>HKCU</code>, never <code>HKLM</code>). AquaShell then draws the desktop and its right-click menu itself, starts your startup apps and opens every app without Explorer: programs with <code>CreateProcessW</code>, shortcuts through <code>IShellLinkW</code>, Store and MSIX apps through <code>IApplicationActivationManager</code>. Pure UWP apps such as Calculator and Windows Settings live in Explorer's app host, so AquaShell starts Explorer in the background the first time you open one, with its taskbar hidden. Undo with <em>Restore Windows Explorer</em>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> or <code>aquashell --restore-explorer</code>; if AquaShell ever crashes in this mode, a watchdog gives the session back to Explorer.</dd></div>
             </dl>
           </li>
         </ol>
@@ -371,6 +371,7 @@ cd aquashell-compositor</code></pre>
               <tr><td><code>settings</code></td><td>Open AquaShell Settings</td></tr>
               <tr><td><code>lock</code></td><td>Show the AquaShell lock screen</td></tr>
               <tr><td><code>power</code></td><td><code>restart</code> | <code>shutdown</code> | <code>logout</code>, after a confirmation with a 60-second countdown</td></tr>
+              <tr><td><code>open</code></td><td>Start a program, shortcut, AppUserModelID, file or URL, also without Explorer</td></tr>
               <tr><td><code>quit</code></td><td>Exit AquaShell safely and restore the taskbar</td></tr>
             </tbody>
           </table>

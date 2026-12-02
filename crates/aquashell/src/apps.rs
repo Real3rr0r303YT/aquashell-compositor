@@ -73,19 +73,28 @@ impl App {
     pub fn open(&self) -> bool {
         log::info!("opening {}", self.name);
         match &self.launch {
-            Launch::AppsFolder(id) => {
-                let target = format!("shell:AppsFolder\\{id}");
-                crate::os::shell_open(&target, None)
-                    || crate::os::shell_open("explorer.exe", Some(&format!("\"{target}\"")))
-            }
+            Launch::AppsFolder(id) => launch_logged(&format!("shell:AppsFolder\\{id}")),
             Launch::Path(p) => {
                 if !Path::new(p).exists() {
                     log::warn!("'{p}' no longer exists");
                     refresh();
                     return false;
                 }
-                crate::os::shell_open(p, None)
+                launch_logged(p)
             }
+        }
+    }
+}
+
+fn launch_logged(target: &str) -> bool {
+    match crate::launch::open(target, None) {
+        Ok(how) => {
+            log::info!("{how}");
+            true
+        }
+        Err(e) => {
+            log::warn!("{e}");
+            false
         }
     }
 }
@@ -698,7 +707,7 @@ fn start_apps() -> Option<Vec<(String, String)>> {
 
 /// Resolves the AppID of a classic Start app (`{KNOWNFOLDERID}\cmd.exe`)
 /// to a file path, using `env` for the folder locations.
-fn start_app_path(id: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+pub(crate) fn start_app_path(id: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
     let (folder, rest) = id.strip_prefix('{')?.split_once("}\\")?;
     let windir = || env("SystemRoot").or_else(|| env("WINDIR"));
     let base = match folder.to_ascii_uppercase().as_str() {

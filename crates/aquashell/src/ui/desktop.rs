@@ -40,7 +40,10 @@ use crate::i18n::pick;
 use crate::os;
 use crate::sys::power::{self, PowerAction};
 
-const CLASS: &str = "AquaShell.Desktop";
+/// Explorer's desktop class and title: tools and Explorer itself look for a
+/// `Progman` window to find the running desktop.
+const CLASS: &str = "Progman";
+const TITLE: &str = "Program Manager";
 
 const CMD_NEW_FOLDER: u32 = 1;
 const CMD_WALLPAPER: u32 = 2;
@@ -74,7 +77,7 @@ pub fn create() {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            os::wide("AquaShell Desktop").as_ptr(),
+            os::wide(TITLE).as_ptr(),
             WS_POPUP,
             0,
             0,
@@ -93,6 +96,103 @@ pub fn create() {
     HWND_.with(|s| s.set(h));
     reposition();
     log::info!("desktop window created (no Explorer shell)");
+    claim_shell_window(h);
+    create_tray_stand_in();
+}
+
+thread_local! {
+    static TRAY: HwndSlot = const { HwndSlot::new() };
+}
+
+/// An invisible `Shell_TrayWnd`. Explorer becomes the shell (taskbar and
+/// desktop) only when no such window exists; with the stand-in it opens a
+/// folder window instead. Tray-icon requests (`WM_COPYDATA`) are accepted
+/// and dropped, so apps that add a notification icon do not stall.
+fn create_tray_stand_in() {
+    if !TRAY.with(|t| t.get()).is_null() {
+        return;
+    }
+    let class = super::register_class("Shell_TrayWnd", Some(tray_wndproc));
+    let h = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            os::wide(aquashell_ipc::shell::TRAY_STAND_IN_TITLE).as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            super::hinstance(),
+            std::ptr::null(),
+        )
+    };
+    if h.is_null() {
+        log::warn!("cannot create the tray stand-in");
+        return;
+    }
+    TRAY.with(|t| t.set(h));
+    log::info!("tray stand-in created");
+}
+
+unsafe extern "system" fn tray_wndproc(
+    h: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    const WM_COPYDATA: u32 = 0x004A;
+    const WM_CLOSE: u32 = 0x0010;
+    match msg {
+        WM_COPYDATA => return 1,
+        // Only AquaShell removes the stand-in (see `destroy`).
+        WM_CLOSE => return 0,
+        _ => {}
+    }
+    DefWindowProcW(h, msg, wparam, lparam)
+}
+
+#[link(name = "user32")]
+extern "system" {
+    /// Registers the desktop window of the shell. Exported by user32 since
+    /// Windows NT 4; Explorer uses it for its own desktop.
+    fn SetShellWindow(hwnd: HWND) -> i32;
+}
+
+/// Makes the desktop window the session's shell window. Explorer checks it
+/// on start: with a shell window present, `explorer.exe` (File Explorer,
+/// "Open folder", `shell:` links) opens a folder window and does not take
+/// over the session with its own taskbar and desktop.
+fn claim_shell_window(h: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow;
+    if !unsafe { GetShellWindow() }.is_null() {
+        return;
+    }
+    if unsafe { SetShellWindow(h) } != 0 {
+        log::info!("desktop registered as the shell window");
+    } else {
+        log::warn!("could not register the desktop as the shell window");
+    }
+}
+
+/// Destroys the desktop window and the tray stand-in, which gives up the
+/// shell window, so an Explorer started afterwards becomes the shell again.
+pub fn destroy() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+    let tray = TRAY.with(|t| t.get());
+    if !tray.is_null() {
+        TRAY.with(|t| t.set(std::ptr::null_mut()));
+        unsafe { DestroyWindow(tray) };
+    }
+    let h = hwnd();
+    if h.is_null() {
+        return;
+    }
+    HWND_.with(|s| s.set(std::ptr::null_mut()));
+    unsafe { DestroyWindow(h) };
+    log::info!("desktop window destroyed");
 }
 
 fn reposition() {
@@ -141,10 +241,13 @@ pub fn new_folder_in(dir: &std::path::Path, base: &str) -> std::io::Result<std::
 
 fn open_terminal() {
     let home = std::env::var("USERPROFILE").unwrap_or_default();
-    if let Some(wt) = os::resolve_exe("wt.exe") {
-        os::shell_open(&wt, Some(&format!("-d \"{home}\"")));
+    let started = if os::resolve_exe("wt.exe").is_some() {
+        crate::launch::open("wt.exe", Some(&format!("-d \"{home}\"")))
     } else {
-        os::shell_open("powershell.exe", Some("-NoExit"));
+        crate::launch::open("powershell.exe", Some("-NoExit"))
+    };
+    if let Err(e) = started {
+        super::topbar::show_status(e);
     }
 }
 
@@ -185,9 +288,9 @@ fn show_menu() {
         Some(CMD_FINDER) => super::finder::toggle(),
         Some(CMD_TERMINAL) => open_terminal(),
         Some(CMD_FILES) => {
-            // Explorer opens a folder window only: the HKCU Shell value
-            // keeps it from taking over as the shell.
-            os::shell_open(
+            // Explorer opens a folder window only: AquaShell's desktop is
+            // the registered shell window, so it does not take over.
+            let _ = crate::launch::open(
                 "explorer.exe",
                 Some(&format!("\"{}\"", desktop_dir().display())),
             );

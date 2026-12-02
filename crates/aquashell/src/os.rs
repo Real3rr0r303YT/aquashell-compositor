@@ -126,7 +126,9 @@ pub fn work_area() -> RECT {
 
 /// Opens a URL, file, URI or executable with the shell's default handler.
 pub fn shell_open(target: &str, args: Option<&str>) -> bool {
-    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    };
     let op = wide("open");
     let file = wide(target);
     let params = args.map(wide);
@@ -134,7 +136,9 @@ pub fn shell_open(target: &str, args: Option<&str>) -> bool {
     // without Explorer as the shell, and finishes before we return.
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOASYNC;
+    // No error message box: it would block the caller (often the UI
+    // thread); AquaShell reports failures in the top bar instead.
+    info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     info.lpVerb = op.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = params.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());

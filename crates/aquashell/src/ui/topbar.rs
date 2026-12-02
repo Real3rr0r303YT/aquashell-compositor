@@ -320,6 +320,15 @@ fn thickness() -> i32 {
     dpi(cfg.topbar.height) + if m > 0 { 2 * m } else { 0 }
 }
 
+/// Hides the bar while the lock screen is shown; `reposition` brings it
+/// back after unlocking.
+pub fn hide_for_lock() {
+    let h = hwnd();
+    if !h.is_null() {
+        unsafe { ShowWindow(h, SW_HIDE) };
+    }
+}
+
 /// Reserves the screen edge and places the bar there.
 pub fn reposition() {
     let h = hwnd();
@@ -327,7 +336,7 @@ pub fn reposition() {
         let s = s.borrow();
         (s.enabled, s.fullscreen)
     });
-    if h.is_null() || !enabled || fullscreen {
+    if h.is_null() || !enabled || fullscreen || super::lockscreen::is_visible() {
         return;
     }
     let cfg = config::current();

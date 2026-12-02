@@ -46,9 +46,9 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetMessageW, GetWindowRect, IsWindowVisible, KillTimer,
-    PostThreadMessageW, SetTimer, ShowWindowAsync, EVENT_OBJECT_SHOW, MSG, OBJID_WINDOW, SW_HIDE,
-    SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_TIMER,
+    FindWindowExW, GetMessageW, GetWindowRect, IsWindowVisible, KillTimer, PostThreadMessageW,
+    SetTimer, ShowWindowAsync, EVENT_OBJECT_SHOW, MSG, OBJID_WINDOW, SW_HIDE, SW_SHOWNA,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_TIMER,
 };
 
 use crate::monitors::{self, Rect};
@@ -175,8 +175,7 @@ pub fn marker_pid() -> Option<u32> {
 fn tray_windows() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe {
-        let primary = FindWindowW(wide(PRIMARY_CLASS).as_ptr(), std::ptr::null());
-        if !primary.is_null() {
+        if let Some(primary) = aquashell_ipc::shell::explorer_tray() {
             out.push(primary);
         }
         let class = wide(SECONDARY_CLASS);
@@ -216,18 +215,13 @@ pub fn bar_rects() -> Vec<Rect> {
 }
 
 fn explorer_pid() -> u32 {
-    let tray = unsafe { FindWindowW(wide(PRIMARY_CLASS).as_ptr(), std::ptr::null()) };
-    if tray.is_null() {
-        0
-    } else {
-        crate::os::window_pid(tray)
-    }
+    aquashell_ipc::shell::explorer_tray().map_or(0, crate::os::window_pid)
 }
 
 fn appbar_data(lparam: isize) -> APPBARDATA {
     let mut abd: APPBARDATA = unsafe { std::mem::zeroed() };
     abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
-    abd.hWnd = unsafe { FindWindowW(wide(PRIMARY_CLASS).as_ptr(), std::ptr::null()) };
+    abd.hWnd = aquashell_ipc::shell::explorer_tray().unwrap_or(null_mut());
     abd.lParam = lparam as _;
     abd
 }

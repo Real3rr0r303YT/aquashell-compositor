@@ -4,6 +4,44 @@ All notable changes to AquaShell Compositor. Versions follow [Semantic Versionin
 each release is published on the [Releases page](https://github.com/Real3rr0r303YT/aquashell-compositor/releases)
 with `aquashell-setup.exe` and `aquashell-windows-x64.zip`.
 
+## 0.6.0 - 2026-12-02
+
+### Fixed
+
+- **Apps did not open in shell mode** (`mode = "replace_shell"`). Without Explorer, Store/MSIX apps such as
+  Claude and some shortcuts failed, and a launch through `explorer.exe` brought back Explorer's taskbar and
+  desktop. Every launch from the dock, the Applications Finder, the launcher, the desktop menu, hotkeys and
+  `aquashellctl open` now goes through one pipeline:
+  - `.exe` programs: `CreateProcessW`.
+  - `.lnk` shortcuts: resolved with `IShellLinkW` (target, arguments, working directory), then started directly;
+    advertised (MSI) and Store shortcuts go to the shell.
+  - Packaged apps (MSIX, Store): `IApplicationActivationManager::ActivateApplication` on a worker thread.
+  - Everything else, and every failed step: `ShellExecuteExW`, now without modal error dialogs.
+  - Pure UWP apps (Calculator, Microsoft Store, Windows Settings, `ms-settings:`) need Explorer's app host. In
+    shell mode the first such launch starts `explorer.exe` in the background with its taskbar hidden, then
+    opens the app.
+- **Explorer took over the session in shell mode.** The AquaShell desktop is now the registered shell window
+  (`Progman`) with an invisible `Shell_TrayWnd` stand-in, so File Explorer and folder links open a window
+  instead of starting Explorer's taskbar and desktop.
+- **No AquaShell login screen after a restart.** In shell mode the login screen is now the first window
+  AquaShell shows at sign-in, before the dock, top bar and desktop, and the dock and top bar stay hidden until
+  it is unlocked.
+- The per-user `Shell` value always names the installed `%LocalAppData%\Programs\AquaShell\aquashell.exe`
+  (quoted). A value that points at a missing or temporary copy is repaired on start.
+
+### Added
+
+- `[general] show_login_screen_on_boot = true` (default): the login screen at sign-in in shell mode. Replaces
+  `lock_on_start`, which the 0.5 template always set to `false` and which is now ignored.
+- At sign-in in shell mode AquaShell signals that the shell is ready and starts the startup apps (`Run` keys and
+  Startup folders), respecting Task Manager's *Startup apps* switches.
+- `aquashellctl open <program | shortcut | AppUserModelID | file | URL>`.
+
+### Unchanged safety net
+
+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>, `aquashell --restore-explorer`, the Start menu
+entry *Restore Windows Explorer* and the crash watchdog work as before. Only `HKCU` is written.
+
 ## 0.5.0 - 2026-12-02
 
 ### Added

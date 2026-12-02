@@ -159,10 +159,13 @@ fn rows(section: Section, cfg: &Config) -> Vec<Row> {
             ),
             Item(
                 pick(
-                    "Lock screen when starting as shell",
-                    "Sperrbildschirm beim Start als Shell",
+                    "Login screen at sign-in (shell mode)",
+                    "Login-Bildschirm bei der Anmeldung (Shell-Modus)",
                 ),
-                Toggle(Key("general", "lock_on_start"), cfg.general.lock_on_start),
+                Toggle(
+                    Key("general", "show_login_screen_on_boot"),
+                    cfg.general.show_login_screen_on_boot,
+                ),
             ),
             Item(
                 pick("Setup", "Einrichtung"),
