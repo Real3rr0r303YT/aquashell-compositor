@@ -30,7 +30,7 @@
 //! fresh scan runs on a background thread and the core window is notified
 //! when it is ready.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -43,7 +43,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub const WM_APP_CATALOG: u32 = 0x8000 + 21;
 
 const MAX_AGE: Duration = Duration::from_secs(300);
-const CACHE_VERSION: u32 = 1;
+/// v2: localized shortcut names, translated duplicates removed.
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Launch {
@@ -240,6 +241,8 @@ const CLUTTER_WORDS: &[&str] = &[
     "licence",
     "changelog",
     "faq",
+    "handbuch",
+    "benutzerhandbuch",
 ];
 const CLUTTER_PHRASES: &[&str] = &[
     "read me",
@@ -249,6 +252,7 @@ const CLUTTER_PHRASES: &[&str] = &[
     "what's new",
     "help and support",
     "online support",
+    "(pdf",
 ];
 
 /// `true` for names that are not applications. `strict` also applies the
@@ -497,9 +501,81 @@ struct Shortcut {
     target_exists: Option<bool>,
 }
 
-fn read_shortcut(path: &Path) -> Option<Shortcut> {
+/// Decodes a `desktop.ini` (UTF-16 LE with BOM, UTF-8 or ANSI).
+fn decode_ini(data: &[u8]) -> String {
+    if data.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = data[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)).into_owned()
+    }
+}
+
+/// `[LocalizedFileNames]` of a `desktop.ini`: lower-case file name ->
+/// display name or indirect resource string (`@dll,-id`).
+fn parse_localized_names(ini: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut in_section = false;
+    for line in ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line.eq_ignore_ascii_case("[LocalizedFileNames]");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((file, value)) = line.split_once('=') {
+            let (file, value) = (file.trim(), value.trim());
+            if !file.is_empty() && !value.is_empty() {
+                out.insert(file.to_lowercase(), value.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Resolves `@%SystemRoot%\system32\shell32.dll,-22022` to its text.
+fn load_indirect(value: &str) -> Option<String> {
+    if !value.starts_with('@') {
+        return Some(value.to_string());
+    }
+    let source = crate::os::wide(&expand_env(value, |v| std::env::var(v).ok()));
+    let mut buf = [0u16; 512];
+    let hr = unsafe {
+        windows_sys::Win32::UI::Shell::SHLoadIndirectString(
+            source.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    let s = crate::os::from_wide(&buf);
+    (hr >= 0 && !s.trim().is_empty()).then(|| s.trim().to_string())
+}
+
+/// Display names Explorer and the Start menu use for the shortcuts of a
+/// folder (e.g. "Command Prompt.lnk" is shown as "Eingabeaufforderung" on a
+/// German system). Without them the Finder would list such apps twice.
+fn localized_names(dir: &Path) -> HashMap<String, String> {
+    let Ok(data) = std::fs::read(dir.join("desktop.ini")) else {
+        return HashMap::new();
+    };
+    parse_localized_names(&decode_ini(&data))
+        .into_iter()
+        .filter_map(|(file, value)| Some((file, load_indirect(&value)?)))
+        .collect()
+}
+
+fn read_shortcut(path: &Path, localized: &HashMap<String, String>) -> Option<Shortcut> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let name = path.file_stem()?.to_str()?.trim().to_string();
+    let file_name = path.file_name()?.to_str()?.to_lowercase();
+    let name = match localized.get(&file_name) {
+        Some(n) => n.clone(),
+        None => path.file_stem()?.to_str()?.trim().to_string(),
+    };
     if name.is_empty() {
         return None;
     }
@@ -536,6 +612,7 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<Shortcut>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let localized = localized_names(dir);
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else {
@@ -545,7 +622,7 @@ fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<Shortcut>) {
             if depth < 8 {
                 scan_dir(&path, depth + 1, out);
             }
-        } else if let Some(s) = read_shortcut(&path) {
+        } else if let Some(s) = read_shortcut(&path, &localized) {
             out.push(s);
         }
     }
@@ -619,12 +696,38 @@ fn start_apps() -> Option<Vec<(String, String)>> {
     parse_start_apps(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Resolves the AppID of a classic Start app (`{KNOWNFOLDERID}\cmd.exe`)
+/// to a file path, using `env` for the folder locations.
+fn start_app_path(id: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let (folder, rest) = id.strip_prefix('{')?.split_once("}\\")?;
+    let windir = || env("SystemRoot").or_else(|| env("WINDIR"));
+    let base = match folder.to_ascii_uppercase().as_str() {
+        "1AC14E77-02E7-4E5D-B744-2EB1AE5198B7" => format!(r"{}\System32", windir()?),
+        "D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27" => format!(r"{}\SysWOW64", windir()?),
+        "F38BF404-1D43-42F2-9305-67DE0B28FC23" => windir()?,
+        "6D809377-6AF0-444B-8957-A3773F02200E" => env("ProgramFiles")?,
+        "7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E" => env("ProgramFiles(x86)")?,
+        _ => return None,
+    };
+    Some(format!(r"{base}\{rest}"))
+}
+
 /// Merges both sources: filters clutter and broken links, deduplicates by
 /// target (+ arguments) and by name. Shortcuts win over Start-list entries
-/// with the same name. Result is sorted by name.
+/// with the same name or target. Result is sorted by name.
 fn merge(shortcuts: Vec<Shortcut>, start: Vec<(String, String)>) -> Vec<App> {
+    merge_with(shortcuts, start, |v| std::env::var(v).ok())
+}
+
+fn merge_with(
+    shortcuts: Vec<Shortcut>,
+    start: Vec<(String, String)>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<App> {
     let mut names: HashSet<String> = HashSet::new();
     let mut targets: HashSet<String> = HashSet::new();
+    // Programs (without arguments) a kept shortcut already launches.
+    let mut programs: HashSet<String> = HashSet::new();
     // Names we dropped on purpose must not come back through the Start list.
     let mut rejected: HashSet<String> = HashSet::new();
     let mut apps = Vec::new();
@@ -652,6 +755,9 @@ fn merge(shortcuts: Vec<Shortcut>, start: Vec<(String, String)>) -> Vec<App> {
             if !targets.insert(tkey) {
                 continue;
             }
+            if s.args.is_none() {
+                programs.insert(t.to_lowercase());
+            }
         }
         names.insert(key);
         apps.push(App {
@@ -667,6 +773,11 @@ fn merge(shortcuts: Vec<Shortcut>, start: Vec<(String, String)>) -> Vec<App> {
             continue;
         }
         if is_clutter_name(&name, !packaged) || (!packaged && is_clutter_target(&id)) {
+            continue;
+        }
+        // The same program under a translated name ("Command Prompt" link
+        // vs. "Eingabeaufforderung" Start entry).
+        if start_app_path(&id, &env).is_some_and(|p| programs.contains(&p.to_lowercase())) {
             continue;
         }
         names.insert(key);
@@ -751,6 +862,8 @@ mod tests {
         assert!(is_clutter_name("Release Notes", true));
         assert!(!is_clutter_name("Firefox", true));
         assert!(!is_clutter_name("Helpdesk Pro", true));
+        assert!(is_clutter_name("Benutzerhandbuch (PDF, English)", true));
+        assert!(!is_clutter_name("Foxit PDF Editor", true));
         // Store apps are only checked for uninstallers.
         assert!(!is_clutter_name("Get Help", false));
     }
@@ -817,6 +930,66 @@ mod tests {
         assert_eq!(names, vec!["Calculator", "Foo", "Get Help", "Office Thing"]);
         assert_eq!(apps[1].launch, Launch::Path(r"C:\Start\Foo.lnk".into()));
         assert!(matches!(apps[0].launch, Launch::AppsFolder(_)));
+    }
+
+    #[test]
+    fn localized_file_names() {
+        let ini = "[.ShellClassInfo]\r\nLocalizedResourceName=@x,-1\r\n\r\n[LocalizedFileNames]\r\nCommand Prompt.lnk=@%SystemRoot%\\system32\\shell32.dll,-22022\r\nRun.lnk = Ausf\u{fc}hren\r\n[Other]\r\nX.lnk=y\r\n";
+        let map = parse_localized_names(ini);
+        assert_eq!(map.len(), 2);
+        assert_eq!(map["run.lnk"], "Ausf\u{fc}hren");
+        assert!(map["command prompt.lnk"].starts_with('@'));
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(
+                "[LocalizedFileNames]\r\nA.lnk=B"
+                    .encode_utf16()
+                    .flat_map(|u| u.to_le_bytes()),
+            )
+            .collect();
+        assert_eq!(parse_localized_names(&decode_ini(&utf16))["a.lnk"], "B");
+        assert_eq!(load_indirect("Plain").as_deref(), Some("Plain"));
+    }
+
+    #[test]
+    fn translated_duplicates_are_merged() {
+        let env = |v: &str| match v {
+            "SystemRoot" => Some(r"C:\WINDOWS".to_string()),
+            "ProgramFiles" => Some(r"C:\Program Files".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            start_app_path(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe", env).as_deref(),
+            Some(r"C:\WINDOWS\System32\cmd.exe")
+        );
+        assert_eq!(
+            start_app_path("Microsoft.Paint_8wekyb3d8bbwe!App", env),
+            None
+        );
+        assert_eq!(
+            start_app_path(r"{00000000-0000-0000-0000-000000000000}\x.exe", env),
+            None
+        );
+        let links = vec![sc(
+            "Command Prompt",
+            Some(r"C:\Windows\system32\cmd.exe"),
+            Some(true),
+        )];
+        let start = vec![
+            (
+                "Eingabeaufforderung".to_string(),
+                r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe".to_string(),
+            ),
+            (
+                "Zeichentabelle".to_string(),
+                r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\charmap.exe".to_string(),
+            ),
+        ];
+        let names: Vec<String> = merge_with(links, start, env)
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, ["Command Prompt", "Zeichentabelle"]);
     }
 
     #[test]
