@@ -233,6 +233,44 @@ pub fn system_uses_light_theme() -> bool {
     .is_some_and(|v| v != 0)
 }
 
+/// Pure decision behind [`location_denied`]: the policy switch, the
+/// machine-wide and per-user location consent and the per-user consent for
+/// desktop (non-packaged) apps.
+pub fn location_denied_by(
+    policy_disable: Option<u32>,
+    machine: Option<&str>,
+    user: Option<&str>,
+    desktop_apps: Option<&str>,
+) -> bool {
+    let deny = |v: Option<&str>| v.is_some_and(|v| v.trim().eq_ignore_ascii_case("deny"));
+    policy_disable.is_some_and(|v| v != 0) || deny(machine) || deny(user) || deny(desktop_apps)
+}
+
+/// `true` when Windows denies desktop apps access to the location
+/// capability. Since Windows 11 24H2 Wi-Fi details (SSIDs, the network
+/// list) are gated behind it, and *asking* for them while it is denied
+/// makes Windows show a modal, screen-dimming "Location is turned off"
+/// dialog - so callers must check this first and not ask at all.
+pub fn location_denied() -> bool {
+    const CONSENT: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+    location_denied_by(
+        reg_dword(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors",
+            "DisableLocation",
+        ),
+        reg_string(HKEY_LOCAL_MACHINE, CONSENT, "Value").as_deref(),
+        reg_string(HKEY_CURRENT_USER, CONSENT, "Value").as_deref(),
+        reg_string(
+            HKEY_CURRENT_USER,
+            &format!(r"{CONSENT}\NonPackaged"),
+            "Value",
+        )
+        .as_deref(),
+    )
+}
+
 /// Resolves a bare executable name (e.g. `msedge.exe`) to a full path using
 /// the registered "App Paths" and then the `PATH` search order.
 pub fn resolve_exe(name: &str) -> Option<String> {
@@ -272,4 +310,24 @@ pub fn rect_w(rc: &RECT) -> i32 {
 
 pub fn rect_h(rc: &RECT) -> i32 {
     rc.bottom - rc.top
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_consent() {
+        assert!(!location_denied_by(None, None, None, None));
+        assert!(!location_denied_by(
+            Some(0),
+            Some("Allow"),
+            Some("Allow"),
+            Some("Allow")
+        ));
+        assert!(location_denied_by(Some(1), None, None, None));
+        assert!(location_denied_by(None, Some("Deny"), Some("Allow"), None));
+        assert!(location_denied_by(None, None, Some("deny"), None));
+        assert!(location_denied_by(None, None, Some("Allow"), Some("Deny")));
+    }
 }

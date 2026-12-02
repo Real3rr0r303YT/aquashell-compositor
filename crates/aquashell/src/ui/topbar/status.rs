@@ -50,10 +50,17 @@ pub(crate) fn wifi_entries(s: &WifiState, ready: bool) -> (Vec<Entry>, Vec<(Stri
     } else if s.power && s.location_blocked {
         // Windows hides network details while Location Services are off.
         entries.push(Entry::Separator);
-        if s.connected.is_some() {
-            entries.push(Entry::checked(0, "Connected", true).glyph(Glyph::Wifi(3, true)));
+        if let Some((ssid, signal)) = &s.connected {
+            // The name comes from the network list manager (if known).
+            let name = if ssid.is_empty() { "Connected" } else { ssid };
+            entries.push(Entry::header("Current Network"));
+            entries.push(
+                Entry::checked(0, name.to_string(), true)
+                    .glyph(Glyph::Wifi(wifi::bars(*signal).max(1), true)),
+            );
+            entries.push(Entry::Separator);
         }
-        entries.push(Entry::header("Network names are hidden by Windows"));
+        entries.push(Entry::header("Other networks are hidden by Windows"));
         entries.push(Entry::item(
             CMD_LOCATION,
             "Turn On Location Services\u{2026}",

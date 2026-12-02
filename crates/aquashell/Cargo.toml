@@ -57,6 +57,7 @@ features = [
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
+    "Networking_Connectivity",
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
