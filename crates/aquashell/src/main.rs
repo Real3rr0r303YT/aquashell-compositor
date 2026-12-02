@@ -114,6 +114,13 @@ fn main() {
                 let pid = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or(0);
                 std::process::exit(safety::run_watchdog(pid));
             }
+            "--restart-after" => {
+                // Internal: "Restart Shell" waits for the old instance.
+                i += 1;
+                if let Some(pid) = args.get(i).and_then(|p| p.parse().ok()) {
+                    sys::power::wait_for_previous(pid);
+                }
+            }
             "-c" | "--config" => {
                 i += 1;
                 match args.get(i) {
