@@ -14,23 +14,32 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Shared UI helpers: theme palette, fonts, GDI drawing and window classes.
+//! Shared UI infrastructure: theme (appearance modes and glass colors),
+//! fonts, DPI scaling, window classes and small helpers.
 
+pub mod about;
 pub mod appbar;
+pub mod canvas;
+pub mod controlcenter;
 pub mod dock;
+mod dockmath;
+mod dockpins;
+mod dockstate;
+mod docksys;
+pub mod finder;
+pub mod glass;
+pub mod glyphs;
+pub mod icons;
+pub mod input;
 pub mod launcher;
-pub mod menu;
+pub mod popover;
 pub mod topbar;
 
 use std::cell::{Cell, RefCell};
 
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect, GetStockObject, RoundRect,
-    SelectObject, SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, HDC, HFONT, HGDIOBJ, LOGFONTW, NULL_BRUSH, PS_SOLID, SRCCOPY,
-    TRANSPARENT,
+    CreateFontIndirectW, DeleteObject, HFONT, HGDIOBJ, LOGFONTW,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
@@ -38,81 +47,199 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, RegisterClassExW, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, WNDCLASSEXW, WNDPROC,
 };
 
-use crate::config::{self, parse_color, Config};
+use crate::config::{self, Config};
+use canvas::{GlassStyle, Rgba};
+use glass::Blur;
 
-/// Colors are Win32 `COLORREF`s (0x00BBGGRR).
+/// Appearance mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Light,
+    Dark,
+    /// Very transparent glass with light text (macOS "clear" look).
+    Clear,
+}
+
+/// Everything a component needs to draw itself.
 #[derive(Debug, Clone, Copy)]
-pub struct Palette {
+pub struct Theme {
+    pub mode: Mode,
+    /// Dark text-on-light (`false`) or light text-on-dark (`true`).
     pub dark: bool,
-    pub bar_bg: u32,
-    pub bar_fg: u32,
-    pub muted: u32,
-    pub accent: u32,
-    pub dock_bg: u32,
-    pub dock_border: u32,
-    pub panel_bg: u32,
-    pub field_bg: u32,
-    pub selection_fg: u32,
+    pub text: Rgba,
+    pub text_muted: Rgba,
+    pub accent: Rgba,
+    pub on_accent: Rgba,
+    /// Bars and the dock.
+    pub glass: GlassStyle,
+    /// Bigger panels (Finder, launcher, About, popovers) - a bit denser.
+    pub panel: GlassStyle,
+    /// Hover / pressed highlight.
+    pub hover: Rgba,
+    pub separator: Rgba,
+    pub shadow: Rgba,
+    pub blur: Blur,
+    /// Tint passed to the DWM accent (straight RGBA).
+    pub backdrop_tint: (u8, u8, u8, u8),
+    pub radius: f32,
 }
 
-const fn rgb(r: u32, g: u32, b: u32) -> u32 {
-    r | (g << 8) | (b << 16)
+fn tint_from(s: &str, fallback: Rgba) -> Rgba {
+    Rgba::parse(s).unwrap_or(fallback)
 }
 
-impl Palette {
-    pub fn from_config(cfg: &Config) -> Palette {
-        let dark = match cfg.theme.mode.to_ascii_lowercase().as_str() {
-            "dark" => true,
-            "light" => false,
-            _ => !crate::os::system_uses_light_theme(),
-        };
-        let base = if dark {
-            Palette {
-                dark,
-                bar_bg: rgb(30, 30, 34),
-                bar_fg: rgb(236, 236, 240),
-                muted: rgb(150, 150, 160),
-                accent: rgb(10, 132, 255),
-                dock_bg: rgb(40, 40, 46),
-                dock_border: rgb(70, 70, 78),
-                panel_bg: rgb(36, 36, 41),
-                field_bg: rgb(50, 50, 57),
-                selection_fg: rgb(255, 255, 255),
-            }
-        } else {
-            Palette {
-                dark,
-                bar_bg: rgb(246, 246, 248),
-                bar_fg: rgb(28, 28, 30),
-                muted: rgb(110, 110, 118),
-                accent: rgb(0, 122, 255),
-                dock_bg: rgb(232, 232, 236),
-                dock_border: rgb(205, 205, 212),
-                panel_bg: rgb(250, 250, 252),
-                field_bg: rgb(236, 236, 240),
-                selection_fg: rgb(255, 255, 255),
+impl Theme {
+    pub fn from_config(cfg: &Config) -> Theme {
+        let a = &cfg.appearance;
+        let mode = match a.mode.as_str() {
+            "dark" => Mode::Dark,
+            "light" => Mode::Light,
+            "clear" => Mode::Clear,
+            _ => {
+                if crate::os::system_uses_light_theme() {
+                    Mode::Light
+                } else {
+                    Mode::Dark
+                }
             }
         };
-        Palette {
-            accent: parse_color(&cfg.theme.accent).unwrap_or(base.accent),
-            bar_bg: parse_color(&cfg.theme.bar_background).unwrap_or(base.bar_bg),
-            bar_fg: parse_color(&cfg.theme.bar_foreground).unwrap_or(base.bar_fg),
-            dock_bg: parse_color(&cfg.theme.dock_background).unwrap_or(base.dock_bg),
-            ..base
+        let reduced = a.reduced_transparency;
+        let mut blur = glass::effective(Blur::from_config(&a.glass_blur));
+        if reduced {
+            blur = Blur::Off;
+        }
+        // Without blur the tint must carry legibility on its own.
+        let solid = blur == Blur::Off;
+        let dark = mode != Mode::Light;
+
+        let base = match mode {
+            Mode::Light => tint_from(&a.tint_light, Rgba::rgba(246, 247, 250, 150)),
+            Mode::Dark => tint_from(&a.tint_dark, Rgba::rgba(28, 30, 38, 140)),
+            Mode::Clear => tint_from(&a.tint_clear, Rgba::rgba(255, 255, 255, 22)),
+        };
+        // Legacy overrides from v0.1 configs.
+        let bar_base = Rgba::parse(&a.bar_background)
+            .map(|c| c.alpha(base.a.max(0.55)))
+            .unwrap_or(base);
+
+        let opaque = |c: Rgba| {
+            if solid {
+                let backing = if dark {
+                    Rgba::rgb(24, 26, 32)
+                } else {
+                    Rgba::rgb(240, 241, 245)
+                };
+                backing.mix(c.alpha(1.0), c.a).alpha(1.0)
+            } else {
+                c
+            }
+        };
+        let opacity = cfg.topbar.opacity;
+        let mk = |tint: Rgba, density: f32| -> GlassStyle {
+            let tint = tint.fade(density);
+            let (top, bottom) = match mode {
+                Mode::Light => (tint.mix(Rgba::WHITE.alpha(tint.a), 0.25), tint),
+                Mode::Dark => (
+                    tint.mix(Rgba::rgba(60, 64, 78, (tint.a * 255.0) as u8), 0.25),
+                    tint,
+                ),
+                Mode::Clear => (tint.fade(1.4), tint.fade(0.7)),
+            };
+            let rim_alpha = match mode {
+                Mode::Light => 0.9,
+                Mode::Dark => 0.32,
+                Mode::Clear => 0.55,
+            };
+            GlassStyle {
+                tint_top: opaque(top),
+                tint_bottom: opaque(bottom),
+                sheen: Rgba::WHITE.alpha(if solid {
+                    0.0
+                } else if dark {
+                    0.06
+                } else {
+                    0.22
+                }),
+                rim_top: Rgba::WHITE.alpha(rim_alpha),
+                rim_bottom: if dark {
+                    Rgba::WHITE.alpha(0.08)
+                } else {
+                    Rgba::BLACK.alpha(0.10)
+                },
+                rim_inner: Rgba::WHITE.alpha(rim_alpha * 0.35),
+                specular: a.specular,
+            }
+        };
+        let accent = Rgba::parse(&a.accent).unwrap_or(Rgba::rgb(10, 132, 255));
+        let text = Rgba::parse(&a.text_color)
+            .or_else(|| Rgba::parse(&a.bar_foreground))
+            .unwrap_or(if dark {
+                Rgba::rgb(246, 247, 250)
+            } else {
+                Rgba::rgb(22, 24, 30)
+            });
+        let backdrop = match mode {
+            Mode::Light => (240, 242, 247, 40),
+            Mode::Dark => (16, 18, 24, 60),
+            Mode::Clear => (0, 0, 0, 24),
+        };
+        Theme {
+            mode,
+            dark,
+            text,
+            text_muted: text.fade(0.62),
+            accent,
+            on_accent: Rgba::WHITE,
+            glass: mk(bar_base, opacity),
+            panel: mk(
+                if mode == Mode::Clear {
+                    base.fade(1.6)
+                } else {
+                    base
+                },
+                1.15,
+            ),
+            hover: if dark {
+                Rgba::WHITE.alpha(0.14)
+            } else {
+                Rgba::BLACK.alpha(0.07)
+            },
+            separator: if dark {
+                Rgba::WHITE.alpha(0.16)
+            } else {
+                Rgba::BLACK.alpha(0.12)
+            },
+            shadow: Rgba::BLACK.alpha(if dark { 0.45 } else { 0.22 }),
+            blur,
+            backdrop_tint: backdrop,
+            radius: cfg.appearance.corner_radius as f32,
+        }
+    }
+
+    /// Dock surface (uses the legacy dock color if set).
+    pub fn dock_glass(&self) -> GlassStyle {
+        let cfg = config::current();
+        match Rgba::parse(&cfg.appearance.dock_background) {
+            Some(c) => GlassStyle {
+                tint_top: c.alpha(self.glass.tint_top.a),
+                tint_bottom: c.alpha(self.glass.tint_bottom.a),
+                ..self.glass
+            },
+            None => self.glass,
         }
     }
 }
 
 thread_local! {
-    static PALETTE: Cell<Option<Palette>> = const { Cell::new(None) };
+    static THEME: Cell<Option<Theme>> = const { Cell::new(None) };
     static FONT_FACE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Recomputes theme data from the current configuration.
 pub fn refresh_theme() {
     let cfg = config::current();
-    PALETTE.with(|p| p.set(Some(Palette::from_config(&cfg))));
-    let face = if cfg.theme.font.trim().is_empty() {
+    THEME.with(|p| p.set(Some(Theme::from_config(&cfg))));
+    let face = if cfg.appearance.font.trim().is_empty() {
         if crate::os::is_windows_11() {
             "Segoe UI Variable Text"
         } else {
@@ -120,22 +247,66 @@ pub fn refresh_theme() {
         }
         .to_string()
     } else {
-        cfg.theme.font.trim().to_string()
+        cfg.appearance.font.trim().to_string()
     };
     FONT_FACE.with(|f| *f.borrow_mut() = face);
 }
 
-pub fn palette() -> Palette {
-    PALETTE
+pub fn theme() -> Theme {
+    THEME
         .with(|p| p.get())
-        .unwrap_or_else(|| Palette::from_config(&config::current()))
+        .unwrap_or_else(|| Theme::from_config(&config::current()))
 }
 
-/// Scales a logical pixel value by the system DPI.
+/// Applies the current backdrop to one of our windows.
+pub fn apply_backdrop(hwnd: HWND) {
+    let t = theme();
+    glass::apply_panel(hwnd, t.blur, t.backdrop_tint);
+    crate::dwm::set_dark_mode(hwnd, t.dark);
+}
+
+/// Current DPI of the primary monitor, where the top bar, the Control
+/// Center and their menus live. `GetDpiForSystem` would keep returning the
+/// scale from sign-in, so a scale change in Settings left those surfaces at
+/// the old size (unlike the dock and the Finder, which follow their
+/// monitor). Cached briefly: it is queried many times per paint.
+fn primary_dpi() -> u32 {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    thread_local! {
+        static CACHE: Cell<Option<(u32, Instant)>> = const { Cell::new(None) };
+    }
+    if let Some((d, at)) = CACHE.with(|c| c.get()) {
+        if at.elapsed() < Duration::from_millis(500) {
+            return d;
+        }
+    }
+    let (mut x, mut y) = (0u32, 0u32);
+    let hr = unsafe {
+        let m = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y)
+    };
+    let d = if hr >= 0 && x >= 48 {
+        x
+    } else {
+        match unsafe { GetDpiForSystem() } {
+            0 => 96,
+            s => s,
+        }
+    };
+    CACHE.with(|c| c.set(Some((d, Instant::now()))));
+    d
+}
+
+/// Scales a logical pixel value by the primary monitor's DPI.
 pub fn dpi(v: i32) -> i32 {
-    let d = unsafe { GetDpiForSystem() };
-    let d = if d == 0 { 96 } else { d };
-    (v as i64 * d as i64 / 96) as i32
+    (v as i64 * primary_dpi() as i64 / 96) as i32
+}
+
+pub fn dpif(v: f32) -> f32 {
+    v * primary_dpi() as f32 / 96.0
 }
 
 /// A GDI font that is deleted when dropped.
@@ -147,7 +318,7 @@ impl Font {
         let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
         lf.lfHeight = -size;
         lf.lfWeight = weight;
-        lf.lfQuality = 5 as _; // CLEARTYPE_QUALITY
+        lf.lfQuality = 4 as _; // ANTIALIASED_QUALITY: grayscale, alpha friendly
         lf.lfCharSet = 1 as _; // DEFAULT_CHARSET
         FONT_FACE.with(|f| {
             for (i, c) in f.borrow().encode_utf16().take(31).enumerate() {
@@ -162,116 +333,6 @@ impl Drop for Font {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe { DeleteObject(self.0 as HGDIOBJ) };
-        }
-    }
-}
-
-pub fn fill(hdc: HDC, rc: &RECT, color: u32) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        FillRect(hdc, rc, brush);
-        DeleteObject(brush as HGDIOBJ);
-    }
-}
-
-/// Filled (and optionally outlined) rounded rectangle.
-pub fn round_rect(hdc: HDC, rc: &RECT, radius: i32, color: u32, border: Option<u32>) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        let pen = CreatePen(PS_SOLID, 1, border.unwrap_or(color));
-        let old_brush = SelectObject(hdc, brush as HGDIOBJ);
-        let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        DeleteObject(brush as HGDIOBJ);
-        DeleteObject(pen as HGDIOBJ);
-    }
-}
-
-/// Outline-only rounded rectangle.
-pub fn outline_rect(hdc: HDC, rc: &RECT, radius: i32, color: u32) {
-    unsafe {
-        let pen = CreatePen(PS_SOLID, 1, color);
-        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        let old_pen = SelectObject(hdc, pen as HGDIOBJ);
-        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        DeleteObject(pen as HGDIOBJ);
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Align {
-    Left,
-    Right,
-}
-
-/// Draws single-line text vertically centered in `rc`; returns the text width.
-pub fn text(hdc: HDC, s: &str, rc: &RECT, font: &Font, color: u32, align: Align) -> i32 {
-    let mut buf: Vec<u16> = s.encode_utf16().collect();
-    if buf.is_empty() {
-        return 0;
-    }
-    unsafe {
-        let old = SelectObject(hdc, font.0 as HGDIOBJ);
-        SetBkMode(hdc, TRANSPARENT as _);
-        SetTextColor(hdc, color);
-        // Measure first.
-        let mut measure = *rc;
-        DrawTextW(
-            hdc,
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-            &mut measure,
-            DT_SINGLELINE | DT_NOPREFIX | 0x0000_0400, /* DT_CALCRECT */
-        );
-        let mut r = *rc;
-        let flags = DT_SINGLELINE
-            | DT_VCENTER
-            | DT_NOPREFIX
-            | DT_END_ELLIPSIS
-            | match align {
-                Align::Left => DT_LEFT,
-                Align::Right => DT_RIGHT,
-            };
-        DrawTextW(hdc, buf.as_mut_ptr(), buf.len() as i32, &mut r, flags);
-        SelectObject(hdc, old);
-        (measure.right - measure.left).min(rc.right - rc.left)
-    }
-}
-
-/// Off-screen buffer for flicker-free painting.
-pub struct BackBuffer {
-    pub dc: HDC,
-    bmp: HGDIOBJ,
-    old: HGDIOBJ,
-    w: i32,
-    h: i32,
-}
-
-impl BackBuffer {
-    pub fn new(target: HDC, w: i32, h: i32) -> BackBuffer {
-        unsafe {
-            let dc = CreateCompatibleDC(target);
-            let bmp = CreateCompatibleBitmap(target, w.max(1), h.max(1)) as HGDIOBJ;
-            let old = SelectObject(dc, bmp);
-            BackBuffer { dc, bmp, old, w, h }
-        }
-    }
-
-    pub fn present(&self, target: HDC) {
-        unsafe { BitBlt(target, 0, 0, self.w, self.h, self.dc, 0, 0, SRCCOPY) };
-    }
-}
-
-impl Drop for BackBuffer {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.old);
-            DeleteObject(self.bmp);
-            DeleteDC(self.dc);
         }
     }
 }
@@ -319,6 +380,12 @@ impl HwndSlot {
     }
 }
 
+impl Default for HwndSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Low word / high word helpers for message parameters.
 pub fn loword(v: usize) -> u32 {
     (v & 0xFFFF) as u32
@@ -334,4 +401,70 @@ pub fn point_from_lparam(lp: isize) -> (i32, i32) {
         (lp & 0xFFFF) as i16 as i32,
         ((lp >> 16) & 0xFFFF) as i16 as i32,
     )
+}
+
+/// Easing used by overlay animations (respects `animations.easing`).
+pub fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let cfg = config::current();
+    match cfg.animations.easing.as_str() {
+        "linear" => t,
+        "ease-in-out" => {
+            if t < 0.5 {
+                4.0 * t * t * t
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+            }
+        }
+        "spring" => {
+            // Slight overshoot, settles at 1.
+            let c4 = (2.0 * std::f32::consts::PI) / 3.0;
+            if t == 0.0 || t == 1.0 {
+                t
+            } else {
+                2f32.powf(-10.0 * t) * ((t * 10.0 - 0.75) * c4).sin() + 1.0
+            }
+        }
+        _ => 1.0 - (1.0 - t).powi(3),
+    }
+}
+
+/// Paints a full canvas into a window during `WM_PAINT`.
+pub fn paint_with(hwnd: HWND, draw: impl FnOnce(&mut canvas::Canvas)) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    let mut c = canvas::Canvas::new(rc.right - rc.left, rc.bottom - rc.top);
+    draw(&mut c);
+    c.present(hdc);
+    unsafe { EndPaint(hwnd, &ps) };
+}
+
+/// Full bounds of the primary monitor.
+pub fn primary_screen() -> windows_sys::Win32::Foundation::RECT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    windows_sys::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    }
+}
+
+/// Repaints every AquaShell surface (after theme changes).
+pub fn invalidate_all() {
+    topbar::invalidate();
+    dock::reposition();
+    launcher::refresh_theme();
+    finder::refresh_theme();
 }

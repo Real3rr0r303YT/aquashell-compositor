@@ -14,58 +14,61 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The top menu bar: AquaShell menu, active application, window title,
-//! battery and clock. It never takes focus (`WS_EX_NOACTIVATE`).
+//! The macOS-style menu bar, drawn as a liquid-glass strip or floating
+//! pill. Its content is laid out from `topbar.modules_left` and
+//! `topbar.modules_right`: AquaShell menu, focused application, classic
+//! application menus, window title, Wi-Fi, Bluetooth, volume, battery,
+//! Spotlight, Control Center and clock.
+//!
+//! The bar never takes focus (`WS_EX_NOACTIVATE`). System status comes
+//! from the cached `sys` snapshot; the workers post `WM_APP_SYS` here.
 
-use std::cell::RefCell;
+mod appmenu;
+mod status;
+
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, Ellipse, EndPaint, GetStockObject,
-    InvalidateRect, SelectObject, HGDIOBJ, NULL_PEN, PAINTSTRUCT,
-};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, KillTimer,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA,
-    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsWindowVisible,
+    KillTimer, SetTimer, SetWindowPos, ShowWindow, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::appbar::{self, Edge, WM_APPBAR};
-use super::menu::{self, Entry};
-use super::{
-    dpi, fill, palette, point_from_lparam, round_rect, text, Align, BackBuffer, Font, HwndSlot,
-};
+use super::canvas::{Align, Canvas, Rgba};
+use super::glyphs;
+use super::popover::{self, Entry};
+use super::{dpi, glass, point_from_lparam, Font, HwndSlot};
 use crate::config;
-use crate::wm::actions::WmAction;
+use crate::sys::{self, WM_APP_SYS};
 
 const CLASS: &str = "AquaShell.TopBar";
 const TIMER_CLOCK: usize = 1;
 const STATUS_DURATION: Duration = Duration::from_secs(6);
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
-// Menu command ids.
+// AquaShell menu command ids.
 const CMD_ABOUT: u32 = 1;
 const CMD_SUPPORT: u32 = 2;
 const CMD_OPEN_CONFIG: u32 = 3;
 const CMD_RELOAD: u32 = 4;
 const CMD_OPEN_LOG: u32 = 5;
 const CMD_TOGGLE_DOCK: u32 = 6;
-const CMD_LAUNCHER: u32 = 7;
+const CMD_FINDER: u32 = 8;
 const CMD_QUIT: u32 = 9;
-const CMD_WINDOW_BASE: u32 = 100;
-
-const WINDOW_ACTIONS: [WmAction; 7] = [
-    WmAction::Center,
-    WmAction::SnapLeft,
-    WmAction::SnapRight,
-    WmAction::Fill,
-    WmAction::Restore,
-    WmAction::Minimize,
-    WmAction::Close,
-];
+const CMD_START_MENU: u32 = 10;
+const CMD_SLEEP: u32 = 11;
+const CMD_LOCK: u32 = 12;
+const CMD_RESTART: u32 = 13;
 
 const EMPTY: RECT = RECT {
     left: 0,
@@ -74,20 +77,122 @@ const EMPTY: RECT = RECT {
     bottom: 0,
 };
 
-impl Default for State {
-    fn default() -> Self {
-        State {
-            enabled: false,
-            fullscreen: false,
-            registered: false,
-            granted: None,
-            menu_hit: EMPTY,
-            app_hit: EMPTY,
-            status: None,
-        }
+/// One clickable / drawable item of the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slot {
+    Menu,
+    App,
+    /// Index into `appmenu::TITLES`.
+    AppMenu(u8),
+    Title,
+    Wifi,
+    Bluetooth,
+    Volume,
+    Battery,
+    Spotlight,
+    ControlCenter,
+    Clock,
+    Status,
+}
+
+impl Slot {
+    /// Slots that open a popover (and take part in menu scrubbing).
+    fn has_menu(self) -> bool {
+        !matches!(
+            self,
+            Slot::Title | Slot::Status | Slot::Spotlight | Slot::ControlCenter
+        )
     }
 }
 
+/// Expands configured module names into slots (`appmenu` becomes one slot
+/// per menu title; unknown names are skipped).
+pub(crate) fn slots(names: &[String], show_app_menus: bool) -> Vec<Slot> {
+    let mut out = Vec::new();
+    for name in names {
+        match name.as_str() {
+            "menu" => out.push(Slot::Menu),
+            "app" => out.push(Slot::App),
+            "appmenu" if show_app_menus => {
+                out.extend((0..appmenu::TITLES.len() as u8).map(Slot::AppMenu))
+            }
+            "title" => out.push(Slot::Title),
+            "wifi" => out.push(Slot::Wifi),
+            "bluetooth" => out.push(Slot::Bluetooth),
+            "volume" => out.push(Slot::Volume),
+            "battery" => out.push(Slot::Battery),
+            "spotlight" => out.push(Slot::Spotlight),
+            "controlcenter" => out.push(Slot::ControlCenter),
+            "clock" => out.push(Slot::Clock),
+            "status" => out.push(Slot::Status),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Width meaning "take the remaining space" (window title).
+pub(crate) const FLEX: i32 = -1;
+
+/// Places slots on a bar of `width` pixels. `left` grows from the left
+/// edge, `right` is anchored to the right edge (listed left to right).
+/// Zero-width slots are hidden; left slots that would overlap the right
+/// group are dropped; a [`FLEX`] slot takes what remains (at most one).
+/// Returns `(slot, x, width)`.
+pub(crate) fn layout(
+    left: &[(Slot, i32)],
+    right: &[(Slot, i32)],
+    width: i32,
+    pad: i32,
+    gap: i32,
+) -> Vec<(Slot, i32, i32)> {
+    let mut out = Vec::new();
+    let mut rx = width - pad;
+    let mut right_placed = Vec::new();
+    for &(slot, w) in right.iter().rev() {
+        if w <= 0 {
+            continue;
+        }
+        if rx - w < pad {
+            break;
+        }
+        rx -= w;
+        right_placed.push((slot, rx, w));
+        rx -= gap;
+    }
+    let limit = rx;
+    let mut x = pad;
+    let mut flex: Option<usize> = None;
+    for &(slot, w) in left {
+        if w == FLEX {
+            if flex.is_none() {
+                flex = Some(out.len());
+                out.push((slot, x, 0));
+                x += gap;
+            }
+            continue;
+        }
+        if w <= 0 {
+            continue;
+        }
+        if x + w > limit {
+            continue;
+        }
+        out.push((slot, x, w));
+        x += w + gap;
+    }
+    if let Some(i) = flex {
+        // The flexible slot takes the space between its neighbours.
+        let start = out[i].1;
+        let next = out.get(i + 1).map_or(limit, |n| n.1 - gap);
+        out[i].2 = (next - start).max(0);
+    }
+    right_placed.reverse();
+    out.extend(right_placed);
+    out
+}
+
+#[derive(Default)]
 struct State {
     enabled: bool,
     /// Hidden while a fullscreen application (game, video) is active.
@@ -95,14 +200,19 @@ struct State {
     registered: bool,
     /// Last rectangle granted by the shell (ignore no-op notifications).
     granted: Option<RECT>,
-    menu_hit: RECT,
-    app_hit: RECT,
+    /// Current hit regions.
+    items: Vec<(Slot, RECT)>,
+    hot: Option<Slot>,
     status: Option<(String, Instant)>,
 }
 
 thread_local! {
     static HWND_: HwndSlot = const { HwndSlot::new() };
     static STATE: RefCell<State> = RefCell::new(State::default());
+    /// Slot whose popover is currently open.
+    static OPEN: Cell<Option<Slot>> = const { Cell::new(None) };
+    /// Slot to open next after the current popover closed (menu scrubbing).
+    static PENDING: Cell<Option<Slot>> = const { Cell::new(None) };
 }
 
 fn hwnd() -> HWND {
@@ -131,7 +241,7 @@ pub fn create() {
     let class = super::register_class(CLASS, Some(wndproc));
     let h = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             class.as_ptr(),
             crate::os::wide("AquaShell Top Bar").as_ptr(),
             WS_POPUP,
@@ -150,6 +260,9 @@ pub fn create() {
         return;
     }
     HWND_.with(|s| s.set(h));
+    sys::set_notify_window(h);
+    sys::set_interval(config::current().topbar.status_interval_s);
+    sys::start();
     unsafe { SetTimer(h, TIMER_CLOCK, 1000, None) };
     apply_config();
 }
@@ -161,12 +274,13 @@ pub fn apply_config() {
         return;
     }
     let cfg = config::current();
+    sys::set_interval(cfg.topbar.status_interval_s);
     let enabled = cfg.topbar.enabled;
     STATE.with(|s| s.borrow_mut().enabled = enabled);
+    // Edge changes need a fresh app bar registration.
+    hide_and_release();
     if enabled {
         reposition();
-    } else {
-        hide_and_release();
     }
 }
 
@@ -183,7 +297,22 @@ fn hide_and_release() {
     unsafe { ShowWindow(h, SW_HIDE) };
 }
 
-/// Reserves the top screen edge and places the bar there.
+fn edge() -> Edge {
+    if config::current().topbar.position == "bottom" {
+        Edge::Bottom
+    } else {
+        Edge::Top
+    }
+}
+
+/// Reserved thickness: bar height plus gaps when floating.
+fn thickness() -> i32 {
+    let cfg = config::current();
+    let m = dpi(cfg.topbar.margin);
+    dpi(cfg.topbar.height) + if m > 0 { 2 * m } else { 0 }
+}
+
+/// Reserves the screen edge and places the bar there.
 pub fn reposition() {
     let h = hwnd();
     let (enabled, fullscreen) = STATE.with(|s| {
@@ -194,37 +323,60 @@ pub fn reposition() {
         return;
     }
     let cfg = config::current();
-    let height = dpi(cfg.topbar.height);
-    let alpha = (cfg.topbar.opacity * 255.0).round() as u8;
     let registered = STATE.with(|s| std::mem::replace(&mut s.borrow_mut().registered, true));
     if !registered {
         appbar::register(h);
     }
-    let rc = appbar::reserve(h, Edge::Top, height);
+    let rc = appbar::reserve(h, edge(), thickness());
     STATE.with(|s| s.borrow_mut().granted = Some(rc));
+    let m = dpi(cfg.topbar.margin);
+    let height = dpi(cfg.topbar.height);
+    let (x, w) = (rc.left + m, rc.right - rc.left - 2 * m);
+    let y = match edge() {
+        Edge::Bottom => rc.bottom - m - height,
+        _ => rc.top + m,
+    };
+    let radius = radius_px();
     unsafe {
-        SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
         SetWindowPos(
             h,
             HWND_TOPMOST,
-            rc.left,
-            rc.top,
-            rc.right - rc.left,
-            rc.bottom - rc.top,
+            x,
+            y,
+            w,
+            height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+    super::apply_backdrop(h);
+    glass::set_shape(h, 0, 0, w, height, radius);
     invalidate();
 }
 
-pub fn toggle() {
-    let enabled = STATE.with(|s| !s.borrow().enabled);
-    STATE.with(|s| s.borrow_mut().enabled = enabled);
-    if enabled {
-        reposition();
+fn radius_px() -> i32 {
+    let cfg = config::current();
+    if cfg.topbar.radius >= 0 {
+        dpi(cfg.topbar.radius)
+    } else if cfg.topbar.margin > 0 {
+        dpi(cfg.topbar.height) / 2
     } else {
-        hide_and_release();
+        0
     }
+}
+
+/// Screen rectangle of the visible bar (used to place the Control Center).
+pub fn bar_rect() -> Option<RECT> {
+    let h = hwnd();
+    if h.is_null() || unsafe { IsWindowVisible(h) } == 0 {
+        return None;
+    }
+    let mut rc = EMPTY;
+    (unsafe { GetWindowRect(h, &mut rc) } != 0).then_some(rc)
+}
+
+/// `true` if the bar sits at the bottom edge.
+pub fn at_bottom() -> bool {
+    edge() == Edge::Bottom
 }
 
 /// Explorer restarted and forgot our app bar: register again.
@@ -238,6 +390,16 @@ pub fn on_shell_restart() {
     reposition();
 }
 
+pub fn toggle() {
+    let enabled = STATE.with(|s| !s.borrow().enabled);
+    STATE.with(|s| s.borrow_mut().enabled = enabled);
+    if enabled {
+        reposition();
+    } else {
+        hide_and_release();
+    }
+}
+
 pub fn is_enabled() -> bool {
     STATE.with(|s| s.borrow().enabled)
 }
@@ -247,6 +409,7 @@ pub fn destroy() {
     if h.is_null() {
         return;
     }
+    sys::set_notify_window(std::ptr::null_mut());
     hide_and_release();
     unsafe {
         KillTimer(h, TIMER_CLOCK);
@@ -265,7 +428,7 @@ fn clock_text() -> String {
 }
 
 /// Battery percentage and charging state, `None` on desktops.
-fn battery() -> Option<(u8, bool)> {
+pub(crate) fn battery() -> Option<(u8, bool)> {
     let mut st: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     if unsafe { GetSystemPowerStatus(&mut st) } == 0 {
         return None;
@@ -276,315 +439,539 @@ fn battery() -> Option<(u8, bool)> {
     Some((st.BatteryLifePercent, st.ACLineStatus == 1))
 }
 
-fn circle(hdc: windows_sys::Win32::Graphics::Gdi::HDC, rc: &RECT, color: u32) {
-    unsafe {
-        let brush = CreateSolidBrush(color);
-        let old_b = SelectObject(hdc, brush as HGDIOBJ);
-        let old_p = SelectObject(hdc, GetStockObject(NULL_PEN));
-        Ellipse(hdc, rc.left, rc.top, rc.right, rc.bottom);
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        DeleteObject(brush as HGDIOBJ);
+/// The AquaShell "drop" logo.
+pub fn draw_logo(c: &mut Canvas, cx: f32, cy: f32, r: f32, accent: Rgba) {
+    let light = accent.mix(Rgba::WHITE, 0.55);
+    c.shadow_rrect(
+        cx - r,
+        cy - r + r * 0.15,
+        r * 2.0,
+        r * 2.0,
+        r,
+        r * 0.5,
+        Rgba::BLACK.alpha(0.18),
+    );
+    c.fill_rrect_vgrad(cx - r, cy - r, r * 2.0, r * 2.0, r, light, accent);
+    c.fill_circle(
+        cx - r * 0.32,
+        cy - r * 0.35,
+        r * 0.3,
+        Rgba::WHITE.alpha(0.75),
+    );
+}
+
+fn draw_battery(c: &mut Canvas, right: f32, cy: f32, pct: u8, charging: bool, color: Rgba) {
+    let bw = dpi(24) as f32;
+    let bh = dpi(12) as f32;
+    let left = right - bw - 3.0;
+    let top = cy - bh / 2.0;
+    c.stroke_rrect(
+        left,
+        top,
+        bw,
+        bh,
+        dpi(4) as f32,
+        1.2,
+        color.fade(0.6),
+        color.fade(0.6),
+    );
+    let level = if pct <= 15 && !charging {
+        Rgba::rgb(255, 69, 58)
+    } else if charging {
+        Rgba::rgb(48, 209, 88)
+    } else {
+        color
+    };
+    let inner = (bw - 4.0) * pct as f32 / 100.0;
+    c.fill_rrect(
+        left + 2.0,
+        top + 2.0,
+        inner.max(1.5),
+        bh - 4.0,
+        dpi(2) as f32,
+        level,
+    );
+    c.fill_rrect(
+        right - 2.0,
+        cy - bh / 6.0,
+        2.0,
+        bh / 3.0,
+        1.0,
+        color.fade(0.6),
+    );
+}
+
+/// Everything `paint` needs, computed before drawing.
+struct Model {
+    app_name: String,
+    title: String,
+    clock: String,
+    battery: Option<(u8, bool)>,
+    snap: sys::Snapshot,
+}
+
+fn model() -> Model {
+    let fg = crate::wm::foreground();
+    Model {
+        app_name: fg
+            .as_ref()
+            .map(appmenu::friendly_name)
+            .unwrap_or_else(|| "Finder".into()),
+        title: fg.map(|w| w.title).unwrap_or_default(),
+        clock: clock_text(),
+        battery: battery(),
+        snap: sys::snapshot(),
+    }
+}
+
+/// Width of a slot (0 = hidden).
+fn slot_width(slot: Slot, m: &Model, regular: &Font, bold: &Font, ht: i32) -> i32 {
+    let cfg = config::current();
+    let icon = dpi(30).max(ht);
+    let text = |s: &str, f: &Font| Canvas::measure(s, f).0 + dpi(18);
+    match slot {
+        Slot::Menu => dpi(34),
+        Slot::App => text(&m.app_name, bold),
+        Slot::AppMenu(i) => text(appmenu::TITLES[i as usize], regular),
+        Slot::Title => {
+            if cfg.topbar.show_window_title {
+                FLEX
+            } else {
+                0
+            }
+        }
+        Slot::Wifi => {
+            if m.snap.network_ready && !m.snap.wifi.available {
+                0
+            } else {
+                icon
+            }
+        }
+        Slot::Bluetooth => {
+            if m.snap.bluetooth.available {
+                icon
+            } else {
+                0
+            }
+        }
+        Slot::Volume => {
+            if m.snap.control_ready && !m.snap.audio.available {
+                0
+            } else {
+                icon
+            }
+        }
+        Slot::Battery => match m.battery {
+            Some((pct, _)) if cfg.topbar.show_battery => {
+                Canvas::measure(&format!("{pct}%"), regular).0 + dpi(24) + dpi(24)
+            }
+            _ => 0,
+        },
+        Slot::Spotlight | Slot::ControlCenter => icon,
+        Slot::Clock => text(&m.clock, regular),
+        Slot::Status => 0,
     }
 }
 
 fn paint(h: HWND) {
-    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
-    let hdc = unsafe { BeginPaint(h, &mut ps) };
-    let mut client = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    unsafe { GetClientRect(h, &mut client) };
-    let (w, ht) = (client.right, client.bottom);
-    let buf = BackBuffer::new(hdc, w, ht);
-    let dc = buf.dc;
-    let pal = palette();
+    let theme = super::theme();
     let cfg = config::current();
-
-    fill(dc, &client, pal.bar_bg);
-    let font_size = (ht as f32 * 0.5).round() as i32;
-    let regular = Font::new(font_size, 400);
-    let bold = Font::new(font_size, 600);
-    let pad = dpi(12);
-
-    // AquaShell menu: accent "drop" + name.
-    let mut x = pad;
-    let d = (ht as f32 * 0.42) as i32;
-    let logo = RECT {
-        left: x,
-        top: (ht - d) / 2,
-        right: x + d,
-        bottom: (ht - d) / 2 + d,
-    };
-    circle(dc, &logo, pal.accent);
-    x += d + dpi(7);
-    let label_w = text(
-        dc,
-        "AquaShell",
-        &RECT {
-            left: x,
-            top: 0,
-            right: w,
-            bottom: ht,
-        },
-        &bold,
-        pal.bar_fg,
-        Align::Left,
-    );
-    let menu_hit = RECT {
-        left: 0,
-        top: 0,
-        right: x + label_w + dpi(8),
-        bottom: ht,
-    };
-    x += label_w + dpi(20);
-
-    // Right side: clock, then battery.
-    let mut right = w - pad;
-    let clock = clock_text();
-    let clock_w = text(
-        dc,
-        &clock,
-        &RECT {
-            left: w / 2,
-            top: 0,
-            right,
-            bottom: ht,
-        },
-        &regular,
-        pal.bar_fg,
-        Align::Right,
-    );
-    right -= clock_w + dpi(16);
-    if cfg.topbar.show_battery {
-        if let Some((pct, charging)) = battery() {
-            let label = if charging {
-                format!("{pct}% \u{26A1}")
-            } else {
-                format!("{pct}%")
-            };
-            let lw = text(
-                dc,
-                &label,
-                &RECT {
-                    left: w / 2,
-                    top: 0,
-                    right,
-                    bottom: ht,
-                },
-                &regular,
-                pal.bar_fg,
-                Align::Right,
-            );
-            right -= lw + dpi(6);
-            // Battery glyph.
-            let bw = dpi(22);
-            let bh = dpi(11);
-            let top = (ht - bh) / 2;
-            let body = RECT {
-                left: right - bw,
-                top,
-                right,
-                bottom: top + bh,
-            };
-            super::outline_rect(dc, &body, dpi(3), pal.bar_fg);
-            let inner_w = ((bw - dpi(4)) as f32 * pct as f32 / 100.0) as i32;
-            let level = if pct <= 15 { 0x003B30FF } else { pal.bar_fg };
-            let fill_rc = RECT {
-                left: body.left + dpi(2),
-                top: top + dpi(2),
-                right: body.left + dpi(2) + inner_w.max(1),
-                bottom: body.bottom - dpi(2),
-            };
-            fill(dc, &fill_rc, level);
-            let nub = RECT {
-                left: right,
-                top: top + bh / 3,
-                right: right + dpi(2),
-                bottom: top + bh - bh / 3,
-            };
-            fill(dc, &nub, pal.bar_fg);
-            right -= bw + dpi(16);
-        }
-    }
-
-    // Center-left: active application and window title, or a status message.
-    let status = STATE.with(|s| {
+    let radius = radius_px() as f32;
+    let m = model();
+    let (hot, status) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         if matches!(&s.status, Some((_, t)) if t.elapsed() > STATUS_DURATION) {
             s.status = None;
         }
-        s.status.as_ref().map(|(m, _)| m.clone())
+        (s.hot, s.status.as_ref().map(|(m, _)| m.clone()))
     });
-    let fg_window = crate::wm::foreground();
-    let app_name = fg_window
-        .as_ref()
-        .map(|w| w.app_name())
-        .unwrap_or_else(|| "Desktop".into());
-    let app_w = text(
-        dc,
-        &app_name,
-        &RECT {
-            left: x,
-            top: 0,
-            right: right.max(x),
-            bottom: ht,
-        },
-        &bold,
-        pal.bar_fg,
-        Align::Left,
-    );
-    let app_hit = RECT {
-        left: x - dpi(8),
-        top: 0,
-        right: x + app_w + dpi(8),
-        bottom: ht,
-    };
-    x += app_w + dpi(14);
-    let area = RECT {
-        left: x,
-        top: 0,
-        right: right.max(x),
-        bottom: ht,
-    };
-    if let Some(msg) = status {
-        let pill = RECT {
-            left: x - dpi(6),
-            top: dpi(4),
-            right: (x + dpi(420)).min(area.right),
-            bottom: ht - dpi(4),
-        };
-        round_rect(dc, &pill, dpi(8), pal.accent, None);
-        text(
-            dc,
-            &msg,
-            &RECT {
-                left: x,
-                top: 0,
-                right: pill.right - dpi(6),
-                bottom: ht,
-            },
-            &regular,
-            pal.selection_fg,
-            Align::Left,
-        );
-    } else if cfg.topbar.show_window_title {
-        if let Some(win) = &fg_window {
-            text(dc, &win.title, &area, &regular, pal.muted, Align::Left);
-        }
-    }
+    let open = OPEN.with(|o| o.get());
+    let cc_open = super::controlcenter::is_open();
+    let mut items = Vec::new();
+    super::paint_with(h, |c| {
+        let (w, ht) = (c.w, c.h);
+        c.glass_panel(0.0, 0.0, w as f32, ht as f32, radius, &theme.glass);
+        let font_size = (ht as f32 * 0.45).round() as i32;
+        let regular = Font::new(font_size, 400);
+        let bold = Font::new(font_size, 700);
+        let pad = dpi(8) + (radius as i32 / 2);
+        let gap = dpi(2);
+        let pill_h = (ht - dpi(6)) as f32;
+        let pill_y = (ht as f32 - pill_h) / 2.0;
+        let cy = ht as f32 / 2.0;
+        let fg = theme.text;
+        let icon = (ht as f32 * 0.6).min(dpi(19) as f32);
 
-    buf.present(hdc);
-    unsafe { EndPaint(h, &ps) };
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.menu_hit = menu_hit;
-        s.app_hit = app_hit;
+        let measure = |list: &[String]| -> Vec<(Slot, i32)> {
+            slots(list, cfg.topbar.show_app_menus)
+                .into_iter()
+                .map(|s| (s, slot_width(s, &m, &regular, &bold, ht)))
+                .collect()
+        };
+        let left = measure(&cfg.topbar.modules_left);
+        let right = measure(&cfg.topbar.modules_right);
+        let placed = layout(&left, &right, w, pad, gap);
+        let left_end = placed
+            .iter()
+            .filter(|(s, _, _)| left.iter().any(|(l, _)| l == s) && *s != Slot::Title)
+            .map(|(_, x, w)| x + w)
+            .max()
+            .unwrap_or(pad);
+
+        for &(slot, x, sw) in &placed {
+            let highlighted =
+                hot == Some(slot) || open == Some(slot) || (slot == Slot::ControlCenter && cc_open);
+            if highlighted && slot != Slot::Title && slot != Slot::Status {
+                c.fill_rrect(
+                    x as f32,
+                    pill_y,
+                    sw as f32,
+                    pill_h,
+                    pill_h / 2.0,
+                    theme.hover,
+                );
+            }
+            let mid = x as f32 + sw as f32 / 2.0;
+            match slot {
+                Slot::Menu => draw_logo(c, mid, cy, ht as f32 * 0.22, theme.accent),
+                Slot::App => {
+                    c.text(&m.app_name, x, 0, sw, ht, &bold, fg, Align::Center);
+                }
+                Slot::AppMenu(i) => {
+                    c.text(
+                        appmenu::TITLES[i as usize],
+                        x,
+                        0,
+                        sw,
+                        ht,
+                        &regular,
+                        fg,
+                        Align::Center,
+                    );
+                }
+                Slot::Title => {
+                    if status.is_none() && sw > dpi(40) {
+                        c.text(
+                            &m.title,
+                            x + dpi(6),
+                            0,
+                            sw - dpi(6),
+                            ht,
+                            &regular,
+                            theme.text_muted,
+                            Align::Left,
+                        );
+                    }
+                }
+                Slot::Wifi => {
+                    let wf = &m.snap.wifi;
+                    let (bars, on) = match &wf.connected {
+                        Some((_, sig)) if wf.power => (sys::wifi::bars(*sig).max(1), true),
+                        _ => (0, wf.power || !m.snap.network_ready),
+                    };
+                    glyphs::wifi(c, mid, cy, icon, bars, on, fg);
+                }
+                Slot::Bluetooth => {
+                    let col = if m.snap.bluetooth.power {
+                        fg
+                    } else {
+                        fg.fade(0.45)
+                    };
+                    glyphs::bluetooth(c, mid, cy, icon, col);
+                }
+                Slot::Volume => {
+                    let a = m.snap.audio;
+                    glyphs::speaker(
+                        c,
+                        mid,
+                        cy,
+                        icon,
+                        sys::audio::waves(a.level, a.muted),
+                        a.muted,
+                        fg,
+                    );
+                }
+                Slot::Battery => {
+                    if let Some((pct, charging)) = m.battery {
+                        let label = format!("{pct}%");
+                        let right_edge = (x + sw - dpi(9)) as f32;
+                        draw_battery(c, right_edge, cy, pct, charging, fg);
+                        c.text(
+                            &label,
+                            x + dpi(6),
+                            0,
+                            sw - dpi(6) - dpi(36),
+                            ht,
+                            &regular,
+                            fg,
+                            Align::Right,
+                        );
+                    }
+                }
+                Slot::Spotlight => glyphs::magnifier(c, mid, cy, icon * 0.95, fg),
+                Slot::ControlCenter => glyphs::control_center(c, mid, cy, icon, fg),
+                Slot::Clock => {
+                    c.text(&m.clock, x, 0, sw, ht, &regular, fg, Align::Center);
+                }
+                Slot::Status => {}
+            }
+            items.push((
+                slot,
+                RECT {
+                    left: x,
+                    top: 0,
+                    right: x + sw,
+                    bottom: ht,
+                },
+            ));
+        }
+
+        // Status message: an accent pill after the left group.
+        if let Some(msg) = status {
+            let x = left_end + dpi(8);
+            let limit = placed
+                .iter()
+                .filter(|(s, _, _)| right.iter().any(|(r, _)| r == s))
+                .map(|(_, x, _)| *x)
+                .min()
+                .unwrap_or(w - pad);
+            let avail = (limit - x - dpi(8)).max(0);
+            let mw = (Canvas::measure(&msg, &regular).0 + dpi(20)).min(avail);
+            if mw > dpi(24) {
+                c.fill_rrect(
+                    x as f32,
+                    pill_y + 1.0,
+                    mw as f32,
+                    pill_h - 2.0,
+                    (pill_h - 2.0) / 2.0,
+                    theme.accent,
+                );
+                c.text(
+                    &msg,
+                    x + dpi(10),
+                    0,
+                    mw - dpi(20),
+                    ht,
+                    &regular,
+                    theme.on_accent,
+                    Align::Left,
+                );
+            }
+        }
     });
+    STATE.with(|s| s.borrow_mut().items = items);
 }
 
 // ---------------------------------------------------------------------------
 // Menus
 // ---------------------------------------------------------------------------
 
-fn screen_point(h: HWND, x: i32, y: i32) -> (i32, i32) {
-    let mut pt = POINT { x, y };
+/// Screen position under (or above) a slot starting at client x `left`.
+fn menu_anchor(h: HWND, left: i32) -> (i32, i32, bool) {
+    let mut rc = EMPTY;
+    unsafe { GetClientRect(h, &mut rc) };
+    let bottom_bar = edge() == Edge::Bottom;
+    let y = if bottom_bar {
+        rc.top - dpi(6)
+    } else {
+        rc.bottom + dpi(6)
+    };
+    let mut pt = POINT { x: left, y };
     unsafe { ClientToScreen(h, &mut pt) };
-    (pt.x, pt.y)
+    (pt.x, pt.y, bottom_bar)
 }
 
 fn show_aquashell_menu(h: HWND, left: i32) {
     let cfg = config::current();
-    let mut entries = vec![Entry::item(CMD_ABOUT, "About AquaShell")];
+    let mut entries = vec![
+        Entry::item(CMD_ABOUT, "About AquaShell"),
+        Entry::Separator,
+        Entry::item(CMD_OPEN_CONFIG, "Settings\u{2026}").detail("Edit Config"),
+        Entry::item(CMD_RELOAD, "Reload Config"),
+        Entry::item(CMD_FINDER, "Applications Finder"),
+        Entry::checked(CMD_TOGGLE_DOCK, "Show Dock", super::dock::is_enabled()),
+        Entry::checked(
+            CMD_START_MENU,
+            "Replace Start Menu",
+            crate::startmenu::is_active(),
+        ),
+        Entry::item(CMD_OPEN_LOG, "Open Log File"),
+        Entry::Separator,
+        Entry::item(CMD_SLEEP, "Sleep"),
+        Entry::item(CMD_LOCK, "Lock Screen").shortcut("Win+L"),
+        Entry::item(CMD_RESTART, "Restart Shell"),
+        Entry::Separator,
+    ];
     if cfg.general.show_support_link {
         entries.push(Entry::item(
             CMD_SUPPORT,
             "Support on Buy Me a Coffee \u{2615}",
         ));
     }
-    entries.extend([
-        Entry::Separator,
-        Entry::item(CMD_LAUNCHER, "Quick Launcher\u{2026}"),
-        Entry::checked(CMD_TOGGLE_DOCK, "Show Dock", super::dock::is_enabled()),
-        Entry::Separator,
-        Entry::item(CMD_OPEN_CONFIG, "Open Configuration\u{2026}"),
-        Entry::item(CMD_RELOAD, "Reload Configuration"),
-        Entry::item(CMD_OPEN_LOG, "Open Log File"),
-        Entry::Separator,
-        Entry::item(CMD_QUIT, "Quit AquaShell"),
-    ]);
-    let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    unsafe { GetClientRect(h, &mut rc) };
-    let (sx, sy) = screen_point(h, left, rc.bottom);
-    match menu::popup(&entries, sx, sy, false) {
-        Some(CMD_ABOUT) => crate::app::show_about(),
+    entries.push(Entry::item(CMD_QUIT, "Quit AquaShell"));
+    let (x, y, up) = menu_anchor(h, left);
+    match popover::popup(&entries, x, y, up) {
+        Some(CMD_ABOUT) => super::about::show(),
         Some(CMD_SUPPORT) => {
             crate::os::shell_open(aquashell_ipc::SUPPORT_URL, None);
         }
-        Some(CMD_LAUNCHER) => super::launcher::toggle(),
+        Some(CMD_FINDER) => super::finder::toggle(),
         Some(CMD_TOGGLE_DOCK) => super::dock::toggle(),
+        Some(CMD_START_MENU) => crate::startmenu::set_active(!crate::startmenu::is_active()),
         Some(CMD_OPEN_CONFIG) => crate::app::open_config(),
         Some(CMD_RELOAD) => crate::app::reload_config(true),
         Some(CMD_OPEN_LOG) => {
             crate::os::shell_open(&crate::logger::log_path().to_string_lossy(), None);
         }
+        Some(CMD_SLEEP) => sys::power::sleep(),
+        Some(CMD_LOCK) => sys::power::lock_screen(),
+        Some(CMD_RESTART) => sys::power::restart_shell(),
         Some(CMD_QUIT) => crate::app::request_exit(),
         _ => {}
     }
 }
 
-fn show_window_menu(h: HWND, left: i32) {
-    let Some(target) = crate::wm::foreground() else {
-        return;
-    };
-    let mut entries: Vec<Entry> = Vec::new();
-    for (i, action) in WINDOW_ACTIONS.iter().enumerate() {
-        if *action == WmAction::Minimize {
-            entries.push(Entry::Separator);
-        }
-        entries.push(Entry::item(CMD_WINDOW_BASE + i as u32, action.label()));
+/// Opens the popover of `slot`. Blocks (nested loop) until it closes.
+fn open_slot(h: HWND, slot: Slot, left: i32, target: Option<&crate::wm::WinInfo>) {
+    let (x, y, up) = menu_anchor(h, left);
+    match slot {
+        Slot::Menu => show_aquashell_menu(h, left),
+        Slot::App => appmenu::show_app_menu(target, x, y, up),
+        Slot::AppMenu(i) => appmenu::show_menu(i as usize, target, x, y, up),
+        Slot::Wifi => status::show_wifi(x, y, up),
+        Slot::Bluetooth => status::show_bluetooth(x, y, up),
+        Slot::Volume => status::show_volume(x, y, up),
+        Slot::Battery => status::show_battery(x, y, up),
+        Slot::Clock => status::show_clock(x, y, up),
+        Slot::Spotlight => super::launcher::toggle(),
+        Slot::ControlCenter => super::controlcenter::toggle(),
+        Slot::Title | Slot::Status => {}
     }
-    let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
+}
+
+/// Opens a status popover from outside the bar (Control Center tiles).
+pub fn open_module(slot_name: &str) {
+    let h = hwnd();
+    if h.is_null() || popover::is_open() {
+        return;
+    }
+    let slot = match slot_name {
+        "wifi" => Slot::Wifi,
+        "bluetooth" => Slot::Bluetooth,
+        "volume" => Slot::Volume,
+        _ => return,
     };
-    unsafe { GetClientRect(h, &mut rc) };
-    let (sx, sy) = screen_point(h, left, rc.bottom);
-    if let Some(cmd) = menu::popup(&entries, sx, sy, false) {
-        if let Some(action) = cmd
-            .checked_sub(CMD_WINDOW_BASE)
-            .and_then(|i| WINDOW_ACTIONS.get(i as usize))
-        {
-            if let Err(e) = crate::wm::actions::perform(*action, target.handle()) {
-                show_status(format!("{}: {e}", action.label()));
+    let left = item_rect(slot).map(|r| r.left);
+    let left = left.unwrap_or_else(|| {
+        let mut rc = EMPTY;
+        unsafe { GetClientRect(h, &mut rc) };
+        rc.right - dpi(320)
+    });
+    run_menus(h, slot, left);
+}
+
+fn item_rect(slot: Slot) -> Option<RECT> {
+    STATE.with(|s| {
+        s.borrow()
+            .items
+            .iter()
+            .find(|(sl, _)| *sl == slot)
+            .map(|(_, r)| *r)
+    })
+}
+
+fn hit(x: i32, y: i32) -> Option<Slot> {
+    STATE.with(|s| {
+        s.borrow()
+            .items
+            .iter()
+            .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+            .map(|(slot, _)| *slot)
+            .filter(|s| *s != Slot::Title && *s != Slot::Status)
+    })
+}
+
+fn set_hot(h: Option<Slot>) {
+    let changed = STATE.with(|s| std::mem::replace(&mut s.borrow_mut().hot, h) != h);
+    if changed {
+        invalidate();
+    }
+}
+
+/// Opens `first` and keeps opening the slot the pointer scrubs to.
+fn run_menus(h: HWND, first: Slot, left: i32) {
+    // The focused application is captured once: while a popover is open,
+    // the popover itself owns the foreground.
+    let target = crate::wm::foreground();
+    let mut next = Some((first, left));
+    while let Some((slot, left)) = next.take() {
+        OPEN.with(|o| o.set(Some(slot)));
+        set_hot(Some(slot));
+        open_slot(h, slot, left, target.as_ref());
+        OPEN.with(|o| o.set(None));
+        if let Some(p) = PENDING.with(|p| p.take()) {
+            if let Some(r) = item_rect(p) {
+                next = Some((p, r.left));
             }
         }
     }
+    set_hot(None);
 }
 
 fn on_click(h: HWND, lparam: LPARAM) {
     let (x, y) = point_from_lparam(lparam);
-    let (menu_hit, app_hit) = STATE.with(|s| {
-        let s = s.borrow();
-        (s.menu_hit, s.app_hit)
-    });
-    let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-    // No state borrow is held here: menus run a modal loop.
-    if inside(&menu_hit) {
-        show_aquashell_menu(h, menu_hit.left + dpi(4));
-    } else if inside(&app_hit) {
-        show_window_menu(h, app_hit.left);
+    let Some(slot) = hit(x, y) else { return };
+    if popover::is_open() {
+        // Clicking the open item closes it; another item switches to it.
+        if OPEN.with(|o| o.get()) != Some(slot) && slot.has_menu() {
+            PENDING.with(|p| p.set(Some(slot)));
+        }
+        popover::close();
+        return;
     }
+    if !slot.has_menu() {
+        open_slot(h, slot, 0, None);
+        invalidate();
+        return;
+    }
+    let left = item_rect(slot).map_or(x, |r| r.left);
+    // No state borrow is held here: popovers run a nested message loop.
+    run_menus(h, slot, left);
+}
+
+fn on_mouse_move(h: HWND, x: i32, y: i32) {
+    let slot = hit(x, y);
+    let open = OPEN.with(|o| o.get());
+    if popover::is_open() {
+        // Menu-bar scrubbing: hovering another item switches menus.
+        if let (Some(open), Some(s)) = (open, slot) {
+            if s != open && s.has_menu() && PENDING.with(|p| p.get()).is_none() {
+                PENDING.with(|p| p.set(Some(s)));
+                set_hot(Some(s));
+                popover::close();
+            }
+        }
+    } else {
+        set_hot(slot);
+    }
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: h,
+        dwHoverTime: 0,
+    };
+    unsafe { TrackMouseEvent(&mut tme) };
+}
+
+/// New system status arrived from a worker thread.
+fn on_sys_status() {
+    invalidate();
+    if popover::is_open() {
+        if let Some(slot) = OPEN.with(|o| o.get()) {
+            status::refresh(slot);
+        }
+    }
+    super::controlcenter::on_status();
 }
 
 fn on_appbar(wparam: WPARAM, lparam: LPARAM) {
@@ -596,8 +983,7 @@ fn on_appbar(wparam: WPARAM, lparam: LPARAM) {
                 (s.granted, s.registered)
             });
             if registered {
-                let height = dpi(config::current().topbar.height);
-                let wanted = appbar::query(hwnd(), Edge::Top, height);
+                let wanted = appbar::query(hwnd(), edge(), thickness());
                 if granted.map_or(true, |g| !appbar::same(&g, &wanted)) {
                     reposition();
                 }
@@ -625,6 +1011,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_ERASEBKGND => Some(1),
         WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as LRESULT),
+        WM_MOUSEMOVE => {
+            let (x, y) = point_from_lparam(lparam);
+            on_mouse_move(h, x, y);
+            Some(0)
+        }
+        WM_MOUSELEAVE => {
+            if !popover::is_open() {
+                set_hot(None);
+            }
+            Some(0)
+        }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             on_click(h, lparam);
             Some(0)
@@ -633,11 +1030,101 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             invalidate();
             Some(0)
         }
+        WM_TIMER if wparam == appmenu::TIMER_INJECT => {
+            appmenu::on_inject_timer(h);
+            Some(0)
+        }
+        WM_APP_SYS => {
+            on_sys_status();
+            Some(0)
+        }
         WM_APPBAR => {
             on_appbar(wparam, lparam);
+            Some(0)
+        }
+        WM_DPICHANGED => {
+            // Display scale changed: re-reserve the edge at the new size
+            // (the suggested rectangle is ignored, the bar places itself).
+            reposition();
             Some(0)
         }
         _ => None,
     })
     .unwrap_or_else(|| DefWindowProcW(h, msg, wparam, lparam))
+}
+
+/// Starts the delayed key injection timer (see `appmenu`).
+fn start_timer(id: usize, ms: u32) {
+    let h = hwnd();
+    if !h.is_null() {
+        unsafe { SetTimer(h, id, ms, None) };
+    }
+}
+
+fn stop_timer(id: usize) {
+    let h = hwnd();
+    if !h.is_null() {
+        unsafe { KillTimer(h, id) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn modules_expand() {
+        let s = slots(&names(&["menu", "app", "appmenu", "nope"]), true);
+        assert_eq!(s.len(), 2 + appmenu::TITLES.len());
+        assert_eq!(s[2], Slot::AppMenu(0));
+        let s = slots(&names(&["menu", "app", "appmenu"]), false);
+        assert_eq!(s, vec![Slot::Menu, Slot::App]);
+        let s = slots(&names(&["wifi", "clock", "controlcenter"]), true);
+        assert_eq!(s, vec![Slot::Wifi, Slot::Clock, Slot::ControlCenter]);
+    }
+
+    #[test]
+    fn layout_places_both_sides() {
+        let left = [(Slot::Menu, 30), (Slot::App, 60), (Slot::Title, FLEX)];
+        let right = [(Slot::Wifi, 30), (Slot::Bluetooth, 0), (Slot::Clock, 100)];
+        let placed = layout(&left, &right, 500, 10, 2);
+        assert_eq!(
+            placed,
+            vec![
+                (Slot::Menu, 10, 30),
+                (Slot::App, 42, 60),
+                (Slot::Title, 104, 252),
+                (Slot::Wifi, 358, 30),
+                (Slot::Clock, 390, 100),
+            ]
+        );
+    }
+
+    #[test]
+    fn layout_drops_overflowing_left_items() {
+        let left = [(Slot::Menu, 30), (Slot::App, 300), (Slot::AppMenu(0), 20)];
+        let right = [(Slot::Clock, 100)];
+        let placed = layout(&left, &right, 300, 0, 0);
+        assert_eq!(
+            placed,
+            vec![
+                (Slot::Menu, 0, 30),
+                (Slot::AppMenu(0), 30, 20),
+                (Slot::Clock, 200, 100),
+            ]
+        );
+    }
+
+    #[test]
+    fn layout_on_a_tiny_bar() {
+        let right = [(Slot::Wifi, 30), (Slot::Clock, 100)];
+        let placed = layout(&[(Slot::Title, FLEX)], &right, 120, 5, 2);
+        // Only the clock fits; the title gets what is left.
+        assert_eq!(placed.last(), Some(&(Slot::Clock, 15, 100)));
+        assert_eq!(placed[0], (Slot::Title, 5, 8));
+    }
 }

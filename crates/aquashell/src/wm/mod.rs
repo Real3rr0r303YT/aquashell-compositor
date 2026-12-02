@@ -22,6 +22,7 @@
 
 pub mod actions;
 pub mod filter;
+pub mod rules;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -93,6 +94,7 @@ struct Registry {
 
 thread_local! {
     static REG: RefCell<Registry> = RefCell::new(Registry::default());
+    static SCANNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // ---------------------------------------------------------------------------
@@ -147,7 +149,9 @@ fn inspect(hwnd: HWND) -> Option<WinInfo> {
         return None;
     }
     let cfg = config::current();
-    if filter::is_user_ignored(&cfg.ignore, &class, &exe_name, &title) {
+    if filter::is_user_ignored(&cfg.ignore, &class, &exe_name, &title)
+        || rules::is_ignored(&exe_name, &class, &title)
+    {
         return None;
     }
     Some(WinInfo {
@@ -160,9 +164,11 @@ fn inspect(hwnd: HWND) -> Option<WinInfo> {
     })
 }
 
-fn style_window(reg: &mut Registry, hwnd: HWND) {
+fn style_window(reg: &mut Registry, hwnd: HWND, info: &WinInfo) {
     let cfg = config::current();
-    let pref = crate::dwm::corner_from_str(&cfg.windows.corner_preference);
+    let wanted = rules::corners(&info.exe_name, &info.class, &info.title)
+        .unwrap_or_else(|| cfg.windows.corner_preference.clone());
+    let pref = crate::dwm::corner_from_str(&wanted);
     if pref != 0 && crate::dwm::set_corner_preference(hwnd, pref) {
         reg.styled.insert(hwnd as isize);
     }
@@ -185,10 +191,13 @@ fn track(hwnd: HWND) -> bool {
     );
     REG.with(|r| {
         let mut reg = r.borrow_mut();
-        style_window(&mut reg, hwnd);
+        style_window(&mut reg, hwnd, &info);
         reg.mru.push(key);
-        reg.windows.insert(key, info);
+        reg.windows.insert(key, info.clone());
     });
+    if !SCANNING.with(|s| s.get()) {
+        rules::on_new_window(&info);
+    }
     true
 }
 
@@ -221,7 +230,10 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, _lparam: LPARAM) -> i32 {
 
 /// Scans all existing windows. Call once at startup (and after config reloads).
 pub fn scan() {
+    // Rules only apply to windows that appear later, not to existing ones.
+    SCANNING.with(|s| s.set(true));
     unsafe { EnumWindows(Some(enum_proc), 0) };
+    SCANNING.with(|s| s.set(false));
     set_foreground(unsafe { GetForegroundWindow() });
     log::info!(
         "tracking {} windows",
@@ -402,8 +414,42 @@ pub fn reset_styles() {
 // Queries
 // ---------------------------------------------------------------------------
 
+/// A UWP frame is often shown before the app's own window is attached to
+/// it, so it was first seen as "ApplicationFrameHost". Retry those until
+/// the real app process is known.
+fn resolve_frames() {
+    let changed = REG.with(|r| {
+        let Ok(mut reg) = r.try_borrow_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for (key, w) in reg.windows.iter_mut() {
+            if w.class != "ApplicationFrameWindow" || w.exe_name != "applicationframehost.exe" {
+                continue;
+            }
+            let pid = resolve_pid(*key as HWND, &w.class, w.pid);
+            if pid == w.pid {
+                continue;
+            }
+            let Some(path) = os::process_path(pid) else {
+                continue;
+            };
+            w.pid = pid;
+            w.exe_name = os::file_name(&path).to_ascii_lowercase();
+            w.exe_path = Some(path);
+            changed = true;
+        }
+        changed
+    });
+    if changed {
+        crate::ui::dock::schedule_refresh();
+        crate::ui::topbar::invalidate();
+    }
+}
+
 /// All managed windows, most recently focused first.
 pub fn windows() -> Vec<WinInfo> {
+    resolve_frames();
     REG.with(|r| {
         let reg = r.borrow();
         reg.mru
@@ -415,6 +461,7 @@ pub fn windows() -> Vec<WinInfo> {
 
 /// The focused managed window, if any.
 pub fn foreground() -> Option<WinInfo> {
+    resolve_frames();
     REG.with(|r| {
         let reg = r.borrow();
         reg.windows.get(&reg.foreground).cloned()
@@ -430,6 +477,8 @@ pub fn windows_of(exe_name: &str) -> Vec<WinInfo> {
 }
 
 /// Distinct running applications as `(exe_name, exe_path)`, MRU first.
+/// (The dock now tracks AUMIDs itself; kept as a public query.)
+#[allow(dead_code)]
 pub fn running_apps() -> Vec<(String, String)> {
     let mut seen = HashSet::new();
     windows()

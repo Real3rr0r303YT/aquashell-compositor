@@ -1,312 +1,499 @@
-<div align="center">
-
 # AquaShell Compositor
 
-**A calm, macOS-inspired desktop shell and window-manager layer for Windows 10 and Windows 11.**
-
-Slim top menu bar · animated dock · smooth window snapping · Spotlight-style launcher · keyboard & CLI control · one tidy TOML file
+A native Rust shell layer that gives Windows 10 and 11 a macOS Tahoe-style Liquid Glass menu bar, dock and
+app launcher, configured from one TOML file.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0A84FF)](#requirements)
-[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-[Website](https://real3rr0r303yt.github.io/aquashell-compositor/) · [Download](https://github.com/Real3rr0r303YT/aquashell-compositor/releases) · [Support / Donate](#support--donate)
+**Website:** https://real3rr0r303yt.github.io/aquashell-compositor/
 
-</div>
+![AquaShell running on a Windows desktop: a glass menu bar along the top edge and a floating glass dock at the bottom](docs/assets/aquashell-preview.png)
 
----
-
-> **Status: early MVP (v0.1).** The core loop works - window tracking, top bar, dock, launcher,
-> hotkeys, CLI and crash-safe taskbar handling - but expect rough edges. Please test it the
-> [safe way](#testing-safely) first.
-
-## Table of contents
+## Contents
 
 - [Features](#features)
 - [Requirements](#requirements)
-- [Build](#build)
-- [Run](#run)
-- [Testing safely](#testing-safely)
-- [Default hotkeys](#default-hotkeys)
-- [Command-line control (`aquashellctl`)](#command-line-control-aquashellctl)
+- [Build and install](#build-and-install)
+- [Safe first run](#safe-first-run)
+- [Emergency restore](#emergency-restore)
 - [Configuration](#configuration)
-- [Safety model](#safety-model)
-- [Project structure](#project-structure)
-- [Troubleshooting](#troubleshooting)
-- [Roadmap](#roadmap)
+- [Hotkeys](#hotkeys)
+- [Command line](#command-line)
+- [Architecture](#architecture)
+- [FAQ](#faq)
 - [Contributing](#contributing)
-- [Support / Donate](#support--donate)
 - [License](#license)
+- [Support](#support)
 
 ## Features
 
-| Area | What works today (v0.1) |
+### Top bar and Control Center
+
+- A glass menu bar in the style of macOS Tahoe.
+- **AquaShell menu:** About, Settings / Edit Config, Reload, Applications Finder, Sleep, Lock, Restart Shell,
+  Support and Quit.
+- The focused app's name in bold, followed by File, Edit, View, Window and Help menus that send the app's real
+  keyboard shortcuts.
+- On the right: Wi-Fi (SSID, network list, on/off), Bluetooth (radio, devices), volume, battery, Spotlight,
+  Control Center and a clock such as `Tue Dec 1  10:02 PM`.
+- Modules can be reordered or removed with `modules_left` and `modules_right`.
+- **Control Center:** glass tiles for Wi-Fi, Bluetooth, Appearance (Auto / Light / Dark / Clear) and Glass Blur,
+  plus brightness and volume sliders.
+
+### Dock
+
+- A floating glass capsule at the bottom, top, left or right edge of the screen.
+- Smooth magnification, running indicators, recent apps and optional auto-hide.
+- Recycle Bin at the end of the dock, showing whether it is empty or full; empty it from its menu.
+- Right-click an app: Keep in Dock, Remove from Dock, New Window, Quit.
+
+### Applications Finder
+
+- A Launchpad-style, paged grid of all installed apps: desktop programs (from their `.lnk` shortcuts) and
+  Store (UWP) apps, with their real icons.
+- Live search and full keyboard control.
+- Optionally opens instead of the Start menu (`intercept_start_menu = true`). Only a lone press of the Windows
+  key is replaced; Win+L, Win+Tab and UAC prompts are untouched, and nothing in Windows is modified.
+
+### Taskbar
+
+- Optionally hidden on all monitors (`hide_taskbar = true`) without stopping `explorer.exe`.
+- The work area is adjusted so maximized windows don't cover the bar or the dock.
+- Always restored on quit, crash or kill, by a watchdog process and a panic handler.
+
+### Liquid Glass
+
+- Acrylic blur, specular edges, soft shadows and large corner radii on every AquaShell surface.
+- Appearance `auto`, `light`, `dark` or `clear`; `glass_blur`; `reduced_transparency` for solid surfaces.
+- Icon styles `standard`, `clear`, `tinted` and `dark`.
+- Presets: `tahoe`, `graphite`, `midnight`, `aqua`, `nord`, `sunset`.
+
+### Ricing
+
+- One documented TOML file, reloaded live on save or with `aquashellctl reload`.
+- Gaps, margins, radii, colors, tints and animation easing.
+- Window rules (`[[rules]]`) by app, class or title: center, snap, fill, float or ignore.
+- Free key bindings (`[[bind]]`): any AquaShell command, a program (`exec`) or a file, folder or URL (`open`).
+
+### Native and small
+
+AquaShell is written in Rust against the Win32 API. There is no Electron and no WebView.
+
+| | |
 | --- | --- |
-| **Top menu bar** | Non-focusing bar reserved via the AppBar API (maximized windows never cover it). AquaShell menu (About, Buy Me a Coffee, launcher, dock toggle, open/reload config, log, quit), active app name with a window menu (center, snap, fill, restore, minimize, close), live window title, battery, clock. Hides itself for fullscreen games and videos. |
-| **Dock** | Pinned apps from the config plus running apps, running indicators, smooth hover magnification, click to focus / cycle windows or launch, right-click menu, optional reserved screen space. |
-| **Window management** | Tracks windows with `SetWinEventHook` (focus, show/hide, minimize, move/resize, title changes, cloaking). Center, snap left/right, fill, restore and minimize with eased animations that compensate Windows' invisible borders and never block on hung apps. |
-| **Windows 11 visuals** | Rounded corners for managed windows (`DWMWA_WINDOW_CORNER_PREFERENCE`) and an optional accent border on the focused window. Everything is reset on exit. Windows 10 falls back gracefully. |
-| **Quick launcher** | Spotlight-style search over Start menu apps, dock items and AquaShell commands with fuzzy matching; open URLs and paths directly. |
-| **Keyboard & CLI** | Global hotkeys via `RegisterHotKey` (no keyboard hook in the input path) and `aquashellctl` over a local named pipe. |
-| **Config** | One commented `aquashell.toml` with live reload. Invalid edits are rejected and the last working config stays active. |
-| **Native taskbar** | Optional hiding with guaranteed restore - on exit, on panic, on logoff and even when the process is killed. |
+| `aquashell.exe` | ≈ 1.9 MB (v0.3 release build) |
+| `aquashellctl.exe` | ≈ 0.3 MB (v0.3 release build) |
+| Memory | ≈ 63 MB working set (≈ 28 MB private) with the Applications Finder open, plus a ≈ 9 MB watchdog process (measured on Windows 11, 1920×1080) |
 
 ## Requirements
 
-| | Windows 10 | Windows 11 |
-| --- | --- | --- |
-| Minimum version | 1903 (build 18362) or newer, 64-bit | 21H2 (build 22000) or newer |
-| Top bar, dock, launcher, hotkeys, CLI | Yes | Yes |
-| Window snapping & animations | Yes | Yes |
-| Rounded corners / accent border on app windows | No (not supported by DWM) | Yes |
-| Dark mode for AquaShell's own windows | 1809+ | Yes |
+- Windows 10 version 1903 (build 18362) or later, 64-bit, or Windows 11.
+- Some window effects (rounded corners and the accent border on app windows) need Windows 11.
+- No administrator rights.
 
-To **build** from source you need:
+To build from source:
 
-- [Rust](https://rustup.rs/) 1.81 or newer.
-- One of the two Windows toolchains:
-  - **MSVC (recommended):** [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the *Desktop development with C++* workload, then `rustup default stable-x86_64-pc-windows-msvc`.
-  - **GNU (no Visual Studio):** `rustup default stable-x86_64-pc-windows-gnu` (see [Troubleshooting](#troubleshooting) if you also have another MinGW on your `PATH`).
+- [Rust](https://rustup.rs/) stable, 1.81 or newer.
+- The MSVC toolchain is recommended: install the
+  [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the
+  *Desktop development with C++* workload, then run `rustup default stable-x86_64-pc-windows-msvc`.
 
-No administrator rights are needed to build or run AquaShell.
-
-## Build
+## Build and install
 
 ```powershell
 git clone https://github.com/Real3rr0r303YT/aquashell-compositor.git
 cd aquashell-compositor
 cargo build --release
-cargo test --workspace
-```
-
-The binaries end up in `target\release\`:
-
-| File | Purpose |
-| --- | --- |
-| `aquashell.exe` | The shell daemon (top bar, dock, launcher, window manager). Release builds have no console window. |
-| `aquashellctl.exe` | Command-line controller for a running daemon. |
-
-A debug build (`cargo build`) keeps a console window that shows the log live - handy while developing.
-
-## Run
-
-```powershell
 .\target\release\aquashell.exe
 ```
 
-On first start AquaShell writes the default configuration to `%APPDATA%\AquaShell\aquashell.toml`
-(a copy of [`config/aquashell.toml`](config/aquashell.toml)). Edit and save it - changes apply within a second.
+The build produces two programs in `target\release\`:
 
-Options:
+| File | Purpose |
+| --- | --- |
+| `aquashell.exe` | The shell: top bar, dock, Finder, launcher, Control Center and window management. |
+| `aquashellctl.exe` | Command-line controller for a running `aquashell.exe`. |
+
+On first start AquaShell writes its configuration to `%APPDATA%\AquaShell\aquashell.toml` (a copy of
+[`config/aquashell.toml`](config/aquashell.toml)). The log is at `%LOCALAPPDATA%\AquaShell\aquashell.log`.
+
+`aquashell.exe` accepts these options:
 
 ```text
 aquashell [--config <FILE>] [--restore-taskbar] [--help] [--version] [--about]
 ```
 
-To start AquaShell automatically, put a shortcut to `aquashell.exe` into `shell:startup`
-(press <kbd>Win</kbd>+<kbd>R</kbd>, type `shell:startup`, press <kbd>Enter</kbd>).
+To start AquaShell with Windows, put a shortcut to `aquashell.exe` into `shell:startup`.
 
-## Testing safely
+## Safe first run
 
-AquaShell only uses documented, reversible APIs, but it is still a shell add-on. Recommended first run:
+1. Start AquaShell with the default configuration. The taskbar and the Start menu are left untouched
+   (`hide_taskbar = false`, `intercept_start_menu = false`).
+2. Try the top bar, dock, Finder and hotkeys.
+3. Quit with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd>, *Quit* in the AquaShell menu or
+   `aquashellctl quit`.
+4. Enable `hide_taskbar = true`, save, and check that everything works. Then do the same for
+   `intercept_start_menu = true`. One feature at a time.
 
-1. Keep `hide_taskbar = false` (the default) until you are happy with the bar and dock.
-2. Start a **debug build** from a terminal: `cargo run -p aquashell`. The log streams into the console.
-3. Try the hotkeys below and `.\target\debug\aquashellctl.exe list`.
-4. Exit with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd>, *Quit AquaShell* in the menu, `aquashellctl quit`, or <kbd>Ctrl</kbd>+<kbd>C</kbd> in the debug console. All of them restore everything.
-5. Then enable `hide_taskbar = true` and save. To double-check the safety net, end `aquashell.exe` in Task Manager: the taskbar comes back within a moment.
+For complete isolation you can also test in Windows Sandbox or a virtual machine.
 
-If anything ever looks wrong, run `aquashell.exe --restore-taskbar` (works even when AquaShell is not running).
-For maximum isolation you can also test inside **Windows Sandbox** or a virtual machine.
+## Emergency restore
 
-## Default hotkeys
+The taskbar, work area and Start menu are restored automatically when AquaShell quits, crashes or is killed.
+If something still looks wrong:
 
-| Hotkey | Action |
+| Method | What to do |
 | --- | --- |
-| <kbd>Alt</kbd>+<kbd>Space</kbd> | Open / close the quick launcher |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> | Center the focused window |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Snap to the left / right half |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Enter</kbd> | Fill the screen (with gaps) |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Backspace</kbd> | Restore to a centered default size |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> | Minimize |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Show / hide the dock |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> | Show / hide the top bar |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Reload the configuration |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> | **Safe exit** (restores the taskbar) |
-
-In the launcher: type to search, <kbd>↑</kbd>/<kbd>↓</kbd> to select, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close.
-If a hotkey is already taken by another program, AquaShell shows a note in the top bar and logs it; pick another
-combination in `[keybindings]`.
-
-## Command-line control (`aquashellctl`)
-
-```text
-aquashellctl <COMMAND>
-
-ping             Check whether the daemon is running
-version          Print the daemon version
-list             List all managed windows
-focused          Show details about the focused window
-center | snap-left | snap-right | fill | restore | minimize | close
-launcher         Toggle the quick launcher
-toggle-dock      Show or hide the dock
-toggle-topbar    Show or hide the top bar
-reload           Reload aquashell.toml
-restore-taskbar  Show the native Windows taskbar again
-quit             Exit AquaShell safely and restore the taskbar
-```
-
-`aquashellctl --about` prints license information and the support link. Window commands act on the focused
-window - when you type them into a terminal, that is the terminal itself, which makes them most useful in
-scripts and hotkey tools.
-
-The protocol is plain text over the local named pipe `\\.\pipe\aquashell` (one command per connection, reply
-starts with `ok` or `error:`). Remote connections are rejected.
+| Hotkey | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd> |
+| CLI | `aquashellctl emergency-restore` |
+| Without a running AquaShell | `aquashell --restore-taskbar` |
+| Native Start menu only | `aquashellctl start-menu-native` or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> |
+| Last resort | Task Manager → *Windows Explorer* → *Restart* |
 
 ## Configuration
 
-The full, commented example lives in [`config/aquashell.toml`](config/aquashell.toml). A short excerpt:
+Everything lives in `%APPDATA%\AquaShell\aquashell.toml`. Save the file and AquaShell reloads it within a
+second (or run `aquashellctl reload`). An invalid file is rejected as a whole: the last working configuration
+stays active and the top bar shows what is wrong.
+
+Colors are `"#RRGGBB"` or `"#RRGGBBAA"`. Sizes are logical pixels (DPI-scaled). A radius of `-1` means
+automatic. The tables below list every key with its default; the commented reference is
+[`config/aquashell.toml`](config/aquashell.toml).
+
+### `[general]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `hide_taskbar` | `false` | Hide the native taskbar while AquaShell runs. Always restored on exit, crash or kill. |
+| `intercept_start_menu` | `false` | A lone press of the Windows key opens the Applications Finder instead of Start. |
+| `intercept_ctrl_esc` | `true` | Also replace Ctrl+Esc (the other Start menu shortcut). |
+| `show_support_link` | `true` | Show "Support on Buy Me a Coffee" in the AquaShell menu and About card. |
+| `log_level` | `"info"` | `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`. |
+
+### `[appearance]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `mode` | `"auto"` | `"auto"` follows Windows; or `"light"`, `"dark"`, `"clear"` (very transparent glass). |
+| `preset` | `"none"` | `"none"`, `"tahoe"`, `"graphite"`, `"midnight"`, `"aqua"`, `"nord"` or `"sunset"`. Fills in accent and tints you have not set. |
+| `glass_blur` | `true` | `true` / `"strong"` (acrylic), `"light"` (soft blur) or `false` / `"off"`. |
+| `reduced_transparency` | `false` | Solid, opaque surfaces for accessibility or slower GPUs. |
+| `specular` | `true` | Bright specular light edges on glass surfaces. |
+| `corner_radius` | `16` | Default corner radius of all glass surfaces. |
+| `accent` | `"#0A84FF"` | Accent color for selections, highlights and the active window border. |
+| `font` | `""` | Font family. Empty = Segoe UI Variable Text (Windows 11) / Segoe UI (Windows 10). |
+| `tint_light`, `tint_dark`, `tint_clear` | `""` | Optional glass tints per mode (`"#RRGGBBAA"`); empty = built-in defaults. |
+| `text_color` | `""` | Optional text color override (`"#RRGGBB"`). |
+| `icon_style` | `"standard"` | Shortcut for `[icons] style`. |
+
+### `[icons]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `style` | `"standard"` | `"standard"`, `"clear"` (frosted), `"tinted"` (accent-colored) or `"dark"`. |
+| `plates` | `false` | Uniform rounded "squircle" plates behind every icon. |
+
+### `[topbar]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Show the top bar. |
+| `position` | `"top"` | `"top"` or `"bottom"`. |
+| `height` | `30` | Bar height. |
+| `margin` | `0` | Gap around the bar. Greater than 0 turns it into a floating glass pill. |
+| `radius` | `-1` | Corner radius (automatic: pill when floating, square when docked). |
+| `opacity` | `1.0` | Strength of the glass tint, 0.3 to 1.0. |
+| `clock_format` | `"%a %b %-d  %-I:%M %p"` | strftime-style: `%a %A %b %B %d %e %m %y %Y %H %I %M %S %p`; `-` removes leading zeros. |
+| `show_battery` | `true` | Show the battery. |
+| `show_window_title` | `true` | Show the focused window title. |
+| `show_app_menus` | `true` | File, Edit, View, Window and Help menus next to the app name. |
+| `modules_left` | `["menu", "app", "appmenu"]` | Available: `menu`, `app`, `appmenu`, `title`, `status`. |
+| `modules_right` | `["wifi", "bluetooth", "volume", "battery", "spotlight", "controlcenter", "clock"]` | Available: `wifi`, `bluetooth`, `volume`, `battery`, `spotlight`, `controlcenter`, `clock`, `status`. |
+| `status_interval_s` | `5` | Seconds between Wi-Fi, Bluetooth and volume refreshes (done in the background). |
+
+### `[dock]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Show the dock. |
+| `position` | `"bottom"` | `"bottom"`, `"top"`, `"left"` or `"right"`. |
+| `icon_size` | `48` | Icon size. |
+| `magnification` | `true` | Hover magnification. |
+| `magnification_scale` | `1.6` | Zoom factor, 1.0 to 2.5. |
+| `auto_hide` | `false` | Hide the dock until the pointer touches the screen edge. |
+| `auto_hide_delay_ms` | `300` | Delay before the dock hides. |
+| `spacing` | `6` | Space between icons. |
+| `padding` | `9` | Inner padding of the shelf. |
+| `corner_radius` | `-1` | Corner radius of the shelf. |
+| `floating_margin` | `8` | Distance from the screen edge. |
+| `show_running_indicators` | `true` | Dots under running apps; running apps that are not pinned are shown too. |
+| `show_recents` | `true` | Recently used apps after the separator. |
+| `recents_count` | `3` | Number of recent apps. |
+| `show_trash` | `true` | Recycle Bin at the end of the dock (right-click to empty it). |
+| `reserve_space` | `false` | Reserve screen space so maximized windows do not cover the dock. |
+
+Pinned apps are a list of `[[dock.pinned_apps]]` tables. `path` may be a full path, an executable on `PATH`,
+a shortcut (`.lnk`) or a URI such as `ms-settings:`; `args` and `icon` are optional. *Keep in Dock* and
+*Remove from Dock* edit this list.
 
 ```toml
-[general]
-hide_taskbar = false        # hide the native taskbar while AquaShell runs
-show_support_link = true    # "Support on Buy Me a Coffee" in the AquaShell menu
+[[dock.pinned_apps]]
+name = "Terminal"
+path = "wt.exe"
 
-[theme]
-mode = "auto"               # "auto", "dark" or "light"
-accent = "#0A84FF"
-
-[dock]
-icon_size = 48
-magnification = 1.6
-
-[[dock.items]]
-name = "File Explorer"
-path = "explorer.exe"
-
-[windows]
-corner_preference = "round" # Windows 11 only
-gap = 8
-
-[keybindings]
-launcher = "alt+space"
-safe_exit = "ctrl+alt+shift+q"
+[[dock.pinned_apps]]
+name = "Settings"
+path = "ms-settings:"
 ```
 
-| File | Location |
-| --- | --- |
-| Configuration | `%APPDATA%\AquaShell\aquashell.toml` |
-| Log (current / previous run) | `%LOCALAPPDATA%\AquaShell\aquashell.log` / `aquashell.old.log` |
-| Taskbar safety marker | `%LOCALAPPDATA%\AquaShell\taskbar.hidden` (exists only while the taskbar is hidden) |
+### `[finder]`
 
-## Safety model
+| Key | Default | Description |
+| --- | --- | --- |
+| `icon_size` | `72` | Icon size. |
+| `columns` | `0` | Columns (0 = as many as fit). |
+| `spacing` | `26` | Space between icons. |
+| `width`, `height` | `0.82` | Size relative to the screen, 0.3 to 1.0. |
+| `radius` | `-1` | Corner radius. |
+| `show_labels` | `true` | App names under the icons. |
+| `paging` | `true` | Page-wise navigation like Launchpad (`false` = continuous scrolling). |
 
-AquaShell is built so that it can never leave your desktop in a broken state:
+### `[launcher]`
 
-- **System windows are always ignored.** The Start menu, search, Action/Notification Center, Task Manager,
-  UAC and credential prompts, the lock screen, the desktop, Alt+Tab and the taskbars are filtered by class
-  *and* process before AquaShell touches anything. You can add your own rules under `[ignore]`.
-- **No blocking calls into other apps.** Moves use `SWP_ASYNCWINDOWPOS`, state changes `ShowWindowAsync`,
-  closing posts `WM_CLOSE`, and hung windows (`IsHungAppWindow`) are skipped.
-- **Out-of-context hooks only.** WinEvent hooks run in AquaShell's own message loop, never inside other
-  processes, and are released by Windows automatically if the process dies. Hotkeys use `RegisterHotKey`
-  instead of a low-level keyboard hook.
-- **The taskbar always comes back:**
-  1. normal exit (menu, hotkey, CLI) runs a full cleanup;
-  2. a panic inside a UI callback is caught and logged, the shell keeps running;
-  3. any other panic triggers a hook that restores the taskbar first;
-  4. <kbd>Ctrl</kbd>+<kbd>C</kbd>, console close, logoff and shutdown are handled;
-  5. if the process is killed outright, a tiny watchdog process notices and restores the taskbar;
-  6. on the next start, a stale marker from a previous crash is detected and repaired;
-  7. `aquashell --restore-taskbar` / `aquashellctl restore-taskbar` as a manual emergency switch.
-- **Explorer restarts** are detected (`TaskbarCreated`) and the bar, dock and taskbar state are re-applied.
-- **Single instance.** A second start shows a message instead of fighting the first one.
+| Key | Default | Description |
+| --- | --- | --- |
+| `width` | `640` | Width of the Spotlight-style launcher. |
+| `max_results` | `8` | Maximum number of results. |
+| `radius` | `-1` | Corner radius. |
 
-## Project structure
+### `[windows]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `corner_preference` | `"round"` | Rounded corners for app windows (Windows 11): `"default"`, `"round"`, `"small"`, `"none"`. |
+| `active_border_color` | `""` | Colored border on the focused window (Windows 11). Empty = off. |
+| `gap` | `8` | Gap in pixels around snapped and filled windows. |
+| `restore_width`, `restore_height` | `0.6`, `0.7` | Size used by *restore*, relative to the work area. |
+
+### `[animations]`
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Enable animations. |
+| `duration_ms` | `180` | Window move and resize animations. |
+| `easing` | `"ease-out"` | `"ease-out"`, `"ease-in-out"`, `"linear"` or `"spring"` (slight overshoot). |
+| `overlay_ms` | `160` | Open animation of the Finder, launcher, menus and About card. |
+
+### `[keybindings]`
+
+See [Hotkeys](#hotkeys). Modifiers: `ctrl`, `alt`, `shift`, `win`. Keys: `a`-`z`, `0`-`9`, `f1`-`f24`, `left`,
+`right`, `up`, `down`, `space`, `enter`, `backspace`, `tab`, `escape`, `home`, `end`, `pageup`, `pagedown`,
+`insert`, `delete`. Set a binding to `""` to disable it.
+
+### `[[bind]]`: free key bindings
+
+Like `bindsym` in i3 or sway. `action` is any `aquashellctl` command, `"exec"` (start a program, `arg` = command
+line) or `"open"` (open a file, folder or URL, `arg` = target).
+
+```toml
+[[bind]]
+keys = "ctrl+alt+1"
+action = "exec"
+arg = "wt.exe"
+
+[[bind]]
+keys = "ctrl+alt+2"
+action = "open"
+arg = "shell:Downloads"
+
+[[bind]]
+keys = "ctrl+alt+i"
+action = "about"
+```
+
+### `[[rules]]`: window rules
+
+Like `windowrule` in Hyprland. Match by `app` (executable), `class` and/or `title` with case-insensitive globs
+(`*` and `?`). The first matching rule wins, and its action runs once when a matching window appears.
+
+- `action`: `"ignore"`, `"center"`, `"snap-left"`, `"snap-right"`, `"fill"`, `"restore"` or `"float"`
+- `corners`: `"default"`, `"round"`, `"small"` or `"none"` (Windows 11)
+
+```toml
+[[rules]]
+app = "*calc*"
+action = "center"
+
+[[rules]]
+title = "*Picture-in-Picture*"
+action = "float"
+corners = "small"
+```
+
+### `[ignore]`
+
+Extra windows AquaShell must never touch. System-critical windows (Start, Task Manager, UAC prompts, the
+desktop and others) are always ignored anyway.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `classes` | `[]` | Window classes. |
+| `processes` | `[]` | Process names. |
+| `titles` | `[]` | Case-insensitive substrings of window titles. |
+
+## Hotkeys
+
+Defaults from `[keybindings]`. Each one can be changed or disabled.
+
+| Key | Hotkey | Action |
+| --- | --- | --- |
+| `launcher` | <kbd>Alt</kbd>+<kbd>Space</kbd> | Spotlight-style quick launcher |
+| `finder` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> | Applications Finder |
+| `control_center` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>O</kbd> | Control Center |
+| `center` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> | Center the focused window |
+| `snap_left` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd> | Snap to the left half |
+| `snap_right` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>→</kbd> | Snap to the right half |
+| `fill` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Enter</kbd> | Fill the work area |
+| `restore` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Backspace</kbd> | Restore to a centered default size |
+| `minimize` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> | Minimize |
+| `toggle_dock` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Show or hide the dock |
+| `toggle_topbar` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> | Show or hide the top bar |
+| `toggle_start_menu` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | Switch between the Finder and the native Start menu |
+| `reload_config` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> | Reload the configuration |
+| `safe_exit` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> | Quit and restore everything |
+| `emergency_restore` | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd> | Bring back taskbar, work area and Start menu now |
+
+<kbd>Alt</kbd>+<kbd>Space</kbd> replaces the window system menu shortcut while AquaShell runs (like PowerToys
+Run). Set `launcher = ""` or choose another key if you need it.
+
+## Command line
 
 ```text
-aquashell-compositor/
-├── Cargo.toml                  # Cargo workspace
-├── config/
-│   └── aquashell.toml          # Example configuration (embedded as the default)
-├── crates/
-│   ├── aquashell/              # The shell daemon
-│   │   └── src/
-│   │       ├── main.rs         # CLI flags, startup, single instance
-│   │       ├── app.rs          # Core window, message loop, commands, reload, shutdown
-│   │       ├── config.rs       # TOML schema, defaults, validation, live reload
-│   │       ├── safety.rs       # Panic hook, console handler, watchdog, instance lock
-│   │       ├── taskbar.rs      # Hide / restore the native taskbar
-│   │       ├── hotkeys.rs      # Hotkey parsing and registration
-│   │       ├── ipc.rs          # Named-pipe server for aquashellctl
-│   │       ├── dwm.rs          # DWM attributes with Windows 10 fallbacks
-│   │       ├── clock.rs        # Local time + strftime-style formatting
-│   │       ├── logger.rs       # File + console logger
-│   │       ├── os.rs           # Small Win32 helpers
-│   │       ├── wm/             # Window tracking, filters, actions & animation
-│   │       └── ui/             # Top bar, dock, launcher, menus, app bars, drawing
-│   ├── aquashellctl/           # CLI client
-│   └── aquashell-ipc/          # Shared IPC protocol
-├── docs/                       # GitHub Pages website
-└── .github/workflows/          # CI and Pages deployment
+aquashellctl <COMMAND>
+aquashellctl --help | --version | --about
 ```
 
-**Stack:** Rust with [`windows-sys`](https://crates.io/crates/windows-sys) for raw Win32, DWM and Shell APIs;
-GDI for drawing; `serde` + `toml` for the config. No runtime, no web view - the daemon idles at near-zero CPU
-and a few MB of RAM.
-
-## Troubleshooting
-
-| Problem | Fix |
+| Command | Description |
 | --- | --- |
-| The taskbar is missing | Run `aquashell.exe --restore-taskbar`. Still missing? Restart Explorer: Task Manager → *Windows Explorer* → *Restart*. |
-| Screen space stays reserved at the top/bottom after a crash | Restart Explorer (see above) - it forgets app bars of dead processes on restart. |
-| "AquaShell is already running" | Quit the running instance (`aquashellctl quit`) or end `aquashell.exe` in Task Manager. |
-| A hotkey does nothing | Another app owns it. Check the top bar note or the log, then change it in `[keybindings]`. |
-| <kbd>Alt</kbd>+<kbd>Space</kbd> no longer opens window menus | Expected while AquaShell runs (like PowerToys Run). Set `launcher = ""` or choose another key. |
-| A window cannot be moved | It probably runs as administrator. Windows blocks normal apps from controlling elevated windows (UIPI). Run AquaShell elevated only if you really need this. |
-| A window should be left alone | Add its process, class or title to `[ignore]`. Use `aquashellctl focused` to see its details. |
-| Config changes have no effect | The file is probably invalid: the top bar shows "Config error" and the log has the line and column. |
-| No rounded corners | Requires Windows 11; some apps draw their own frames and ignore the preference. |
-| A dock icon looks generic | The app is not installed or has no icon resource; set `icon = "C:\\path\\to\\app.exe"` on the item. |
-| GNU build fails with `dlltool` / `invalid bfd target` | Another (older) MinGW on your `PATH` shadows Rust's own tools. Remove it from `PATH` for the build or use the MSVC toolchain. |
-| Where are the logs? | `%LOCALAPPDATA%\AquaShell\aquashell.log` (open it from the AquaShell menu). Set `log_level = "debug"` for more detail. |
+| `ping` | Check whether the daemon is running |
+| `version` | Print the daemon version |
+| `list` | List all managed windows |
+| `focused` | Show details about the focused window |
+| `center` | Center the focused window |
+| `snap-left` | Snap the focused window to the left half |
+| `snap-right` | Snap the focused window to the right half |
+| `fill` | Fill the work area with the focused window |
+| `restore` | Restore the focused window to a centered default size |
+| `minimize` | Minimize the focused window |
+| `close` | Politely ask the focused window to close |
+| `launcher` | Toggle the quick launcher |
+| `finder` | Toggle the Applications Finder |
+| `about` | Show the About AquaShell card |
+| `toggle-dock` | Show or hide the dock |
+| `toggle-topbar` | Show or hide the top bar |
+| `reload` | Reload aquashell.toml |
+| `restore-taskbar` | Show the native Windows taskbar again |
+| `start-menu` | Show whether the Start menu is intercepted |
+| `start-menu-native` | Use the native Windows Start menu again |
+| `start-menu-intercept` | Open the Finder instead of the Start menu |
+| `control-center` | Toggle the Control Center |
+| `wifi` | Show the Wi-Fi status |
+| `bluetooth` | Show the Bluetooth status |
+| `emergency-restore` | Restore taskbar, work area and Start menu now |
+| `quit` | Exit AquaShell safely and restore the taskbar |
 
-## Roadmap
+Window commands act on the focused window. When typed into a terminal, that is the terminal itself, so they
+are most useful in scripts and `[[bind]]` entries.
 
-- Acrylic / Mica backdrop and per-pixel translucency for the bar and dock
-- Real application menus in the top bar (UI Automation)
-- Multi-monitor bars and per-monitor DPI
-- Virtual desktop indicator and switching (`IVirtualDesktopManager`)
-- Optional tiling layouts and window rules
-- Dock auto-hide, drag & drop reordering, notification badges
-- Signed release builds and an installer
+The protocol is plain text over the local named pipe `\\.\pipe\aquashell`: one command per connection, and the
+reply starts with `ok` or `error:`. Remote connections are rejected.
+
+## Architecture
+
+A Cargo workspace with three crates:
+
+| Crate | Role |
+| --- | --- |
+| `crates/aquashell` | The shell (`aquashell.exe`). |
+| `crates/aquashellctl` | The command-line client (`aquashellctl.exe`). |
+| `crates/aquashell-ipc` | The shared named-pipe protocol and command table. |
+
+Modules of `crates/aquashell/src`:
+
+| Module | Responsibility |
+| --- | --- |
+| `main.rs` | Command-line flags, startup, single instance |
+| `app.rs` | Core window, message loop, command dispatch, live reload, shutdown |
+| `config.rs` | TOML schema, defaults, validation |
+| `safety.rs` | Panic hook, console handler, watchdog process, instance lock |
+| `taskbar.rs` | Hiding and reliably restoring the native taskbar |
+| `startmenu.rs` | Optional Start menu replacement (lone Win key) |
+| `apps.rs` | Catalog of installed desktop and Store apps |
+| `hotkeys.rs` | `[keybindings]` and `[[bind]]` via `RegisterHotKey` |
+| `ipc.rs` | Named-pipe server for `aquashellctl` |
+| `dwm.rs` | DWM attributes with Windows 10 fallbacks |
+| `clock.rs` | Local time and strftime-style formatting |
+| `logger.rs`, `os.rs` | Logging and small Win32 helpers |
+| `sys/` | Wi-Fi, Bluetooth, audio and display status on worker threads |
+| `wm/` | Window tracking, filters, rules, actions and animation |
+| `ui/` | Top bar, dock, Finder, launcher, Control Center, popovers, About card, glass, icons and the software renderer |
+
+**Stack:** Rust with [`windows-sys`](https://crates.io/crates/windows-sys) for Win32, DWM and Shell APIs, and
+`serde` + `toml` for the configuration.
+
+## FAQ
+
+**Is it safe?**
+AquaShell uses documented, reversible Windows APIs and runs without administrator rights. System windows
+(Start, Task Manager, UAC and credential prompts, the lock screen, the desktop) are always ignored. Calls into
+other apps never block, and hung windows are skipped. If AquaShell crashes or is killed, a watchdog process
+restores the taskbar.
+
+**Does it modify Windows?**
+Not permanently. Everything AquaShell changes while it runs (the hidden taskbar, the work area, window corners
+and the Start menu shortcut) is temporary and undone when it exits. The original taskbar state is kept in a
+marker file (`%LOCALAPPDATA%\AquaShell\taskbar.hidden`) so it can be restored even after a crash. No system
+files are touched and Explorer is never stopped.
+
+**How do I get my Start menu back?**
+Quit AquaShell, run `aquashellctl start-menu-native`, press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>,
+or set `intercept_start_menu = false`. The Start menu is only replaced while AquaShell runs; if the process
+ends, Windows returns to the native Start menu immediately.
+
+**My taskbar is missing.**
+Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd> or run `aquashell --restore-taskbar`.
+See [Emergency restore](#emergency-restore).
+
+**A hotkey does nothing.**
+Another program probably owns it. AquaShell notes this in the top bar and the log; choose a different
+combination in `[keybindings]`.
+
+**A window cannot be moved.**
+It probably runs as administrator. Windows does not let normal programs control elevated windows.
 
 ## Contributing
 
-Issues and pull requests are welcome. Please keep code comments, UI text and docs in English, run
+Issues and pull requests are welcome. Please keep code comments, UI text and documentation in English, run
 `cargo fmt`, `cargo clippy --workspace` and `cargo test --workspace` before submitting, and add the GPLv3
 header to new source files.
-
-## Support / Donate
-
-AquaShell is free and open source. If it makes your desktop a calmer place, you can support its development:
-
-<a href="https://buymeacoffee.com/3rr0r303YT"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"></a>
-
-**[buymeacoffee.com/3rr0r303YT](https://buymeacoffee.com/3rr0r303YT)** - thank you! ☕
-
-The link is also available in the shell itself (*AquaShell menu → Support on Buy Me a Coffee*, can be
-turned off with `show_support_link = false`) and via `aquashellctl --about`.
 
 ## License
 
 Copyright (C) 2026 Real3rr0r303YT
 
 AquaShell Compositor is free software: you can redistribute it and/or modify it under the terms of the
-**GNU General Public License v3.0** as published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version. See [`LICENSE`](LICENSE) for the full text.
+GNU General Public License v3.0 as published by the Free Software Foundation, either version 3 of the License,
+or (at your option) any later version. See [`LICENSE`](LICENSE) for the full text.
 
 AquaShell is an independent project and is not affiliated with Apple or Microsoft.
+
+## Support
+
+AquaShell is free. If you would like to support its development:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-3rr0r303YT-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
+
+The link also appears in the AquaShell menu and the About card. Turn it off with `show_support_link = false`.
