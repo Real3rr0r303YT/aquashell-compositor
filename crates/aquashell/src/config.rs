@@ -407,7 +407,7 @@ impl Default for General {
             hide_taskbar: false,
             show_support_link: true,
             log_level: "info".into(),
-            intercept_start_menu: false,
+            intercept_start_menu: true,
             intercept_ctrl_esc: true,
             language: "en".into(),
             mode: "overlay".into(),
@@ -988,10 +988,15 @@ pub fn init(path: PathBuf) -> Rc<Config> {
 
 /// Default lines of earlier versions that are updated when they were never
 /// edited: (old text, new text). A line the user changed is left alone.
-const MIGRATIONS: &[(&str, &str)] = &[(
+const MIGRATIONS: &[(&str, &str)] = &[
+    (
     // Up to 0.9.1 maximized windows covered the dock by default.
     "# Reserve screen space so maximized windows do not cover the dock.\nreserve_space = false",
     "# Keep maximized windows above the dock: its screen space is reserved like\n# the macOS Dock's. Turn off to let windows use the full height behind it.\nreserve_space = true",
+), (
+    // Up to 0.9.2 the Windows key opened the native Start menu by default.
+    "# Replace the Windows Start menu: a lone press of the Windows key opens the\n# Applications Finder instead. Win+<key> shortcuts (Win+L, Win+Tab, Win+D,\n# Win+Shift+S, ...) keep working, nothing in Windows is modified, and the\n# native Start menu is back the moment AquaShell exits or you run\n# `aquashellctl start-menu-native`.\nintercept_start_menu = false",
+    "# Replace the Windows Start menu (on by default): a lone press of the Windows\n# key opens the Applications Finder instead. Win+<key> shortcuts (Win+L,\n# Win+Tab, Win+D, Win+Shift+S, ...) keep working, nothing in Windows is\n# modified, and the native Start menu is back the moment AquaShell exits,\n# you press Ctrl+Alt+Shift+S or you run `aquashellctl start-menu-native`.\nintercept_start_menu = true",
 )];
 
 /// Applies [`MIGRATIONS`] to a config file's text. `None` when nothing changed.
@@ -1152,6 +1157,16 @@ mod tests {
         // A value the user chose stays as it is.
         assert!(migrate_text("[dock]\nreserve_space = false\n").is_none());
         assert!(migrate_text(DEFAULT_CONFIG).is_none());
+    }
+
+    #[test]
+    fn old_start_menu_default_is_migrated() {
+        let old = "[general]\n# Replace the Windows Start menu: a lone press of the Windows key opens the\n# Applications Finder instead. Win+<key> shortcuts (Win+L, Win+Tab, Win+D,\n# Win+Shift+S, ...) keep working, nothing in Windows is modified, and the\n# native Start menu is back the moment AquaShell exits or you run\n# `aquashellctl start-menu-native`.\nintercept_start_menu = false\n";
+        let new = migrate_text(old).expect("the old default is updated");
+        assert!(Config::parse(&new).unwrap().general.intercept_start_menu);
+        assert!(migrate_text(&new).is_none());
+        assert!(migrate_text("[general]\nintercept_start_menu = false\n").is_none());
+        assert!(Config::parse("").unwrap().general.intercept_start_menu);
     }
 
     #[test]

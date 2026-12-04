@@ -8,7 +8,7 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**[Download v0.9.2 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
+**[Download v0.9.3 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
 [Changelog](CHANGELOG.md) · [Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
 
 [Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT) · [Buy Me a Coffee](https://buymeacoffee.com/3rr0r303YT)
@@ -165,8 +165,9 @@ to the v0.9.1 release).
 - A Launchpad-style, paged grid of all installed apps: desktop programs (from their `.lnk` shortcuts) and
   Store (UWP) apps, with their real icons.
 - Live search and full keyboard control.
-- Optionally opens instead of the Start menu (`intercept_start_menu = true`). Only a lone press of the Windows
-  key is replaced; Win+L, Win+Tab and UAC prompts are untouched, and nothing in Windows is modified.
+- Opens instead of the Start menu out of the box (`intercept_start_menu = true`), nothing to switch on. Only a
+  lone press of the Windows key is replaced; Win+L, Win+Tab and UAC prompts are untouched, and nothing in
+  Windows is modified. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> brings the native Start menu back.
 
 ### Taskbar
 
@@ -309,13 +310,13 @@ To start AquaShell with Windows, put a shortcut to `aquashell.exe` into `shell:s
 
 ## Safe first run
 
-1. Start AquaShell with the default configuration. The taskbar and the Start menu are left untouched
-   (`hide_taskbar = false`, `intercept_start_menu = false`).
+1. Start AquaShell with the default configuration. The taskbar is left untouched (`hide_taskbar = false`);
+   the Windows key opens the Applications Finder (`intercept_start_menu = true`). Press
+   <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> any time for the native Start menu.
 2. Try the top bar, dock, Finder and hotkeys.
 3. Quit with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd>, *Quit* in the AquaShell menu or
    `aquashellctl quit`.
-4. Enable `hide_taskbar = true`, save, and check that everything works. Then do the same for
-   `intercept_start_menu = true`. One feature at a time.
+4. Enable `hide_taskbar = true`, save, and check that everything works.
 
 For complete isolation you can also test in Windows Sandbox or a virtual machine.
 
@@ -357,7 +358,7 @@ automatic. The tables below list every key with its default; the commented refer
 
 `require_password_on_boot` and `require_password_on_lock` apply to `unlock_mode = "windows_hello_and_password"`.
 | `hide_taskbar` | `false` | Hide the native taskbar while AquaShell runs. Always restored on exit, crash or kill. |
-| `intercept_start_menu` | `false` | A lone press of the Windows key opens the Applications Finder instead of Start. |
+| `intercept_start_menu` | `true` | A lone press of the Windows key opens the Applications Finder instead of Start. |
 | `intercept_ctrl_esc` | `true` | Also replace Ctrl+Esc (the other Start menu shortcut). |
 | `show_support_link` | `true` | Show "Support on Buy Me a Coffee" in the AquaShell menu and About card. |
 | `log_level` | `"info"` | `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`. |

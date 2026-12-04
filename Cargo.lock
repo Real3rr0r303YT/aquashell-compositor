@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aquashell"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "aquashell-ipc",
  "log",
@@ -17,14 +17,14 @@ dependencies = [
 
 [[package]]
 name = "aquashell-ipc"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "aquashellctl"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "aquashell-ipc",
 ]

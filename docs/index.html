@@ -46,7 +46,7 @@
         <p class="lede">A native Rust shell layer that gives Windows 10 and 11 a macOS Tahoe&#8209;style Liquid Glass menu bar, dock and app launcher, configured from one TOML file.</p>
         <p class="credit"><a href="https://www.tiktok.com/@3rr0r303YT" rel="noopener">Made by 3rr0r303YT on TikTok</a></p>
         <div class="actions">
-          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.9.2 for Windows (Installer .exe)</a>
+          <a class="button button-primary" href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest">Download v0.9.3 for Windows (Installer .exe)</a>
           <a class="button button-secondary" href="https://github.com/Real3rr0r303YT/aquashell-compositor">View on GitHub</a>
         </div>
         <p class="download-note">Windows 10 (1903+) and 11, x64. Installs for your account only, no administrator rights. Find it afterwards by typing “AquaShell” into Windows Search. <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe">Direct link to aquashell-setup.exe</a> · <a href="https://github.com/Real3rr0r303YT/aquashell-compositor/blob/main/CHANGELOG.md">What's new</a></p>
@@ -118,7 +118,7 @@
           </div>
           <ul class="specs">
             <li><strong>Open it</strong> From the AquaShell menu, with <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd>, or with <code>aquashellctl finder</code>.</li>
-            <li><strong>Instead of Start</strong> Optional, with <code>intercept_start_menu = true</code>. Only a lone press of the Windows key is replaced; Win+L, Win+Tab and UAC prompts are untouched.</li>
+            <li><strong>Instead of Start</strong> On by default (<code>intercept_start_menu = true</code>), nothing to switch on; Ctrl+Alt+Shift+S brings the native Start menu back. Only a lone press of the Windows key is replaced; Win+L, Win+Tab and UAC prompts are untouched.</li>
             <li><strong>Reversible</strong> Nothing in Windows is modified. The native Start menu returns as soon as AquaShell exits.</li>
           </ul>
         </article>
@@ -368,7 +368,7 @@ cd aquashell-compositor</code></pre>
 
         <aside class="safety" aria-labelledby="safety-title">
           <h3 id="safety-title">Safe testing &amp; restore</h3>
-          <p>Start with the defaults: the taskbar and the Start menu are left untouched. Then enable <code>hide_taskbar</code> and <code>intercept_start_menu</code> one at a time. A watchdog process and a panic handler bring the taskbar back on quit, crash or kill. If anything ever looks wrong:</p>
+          <p>Start with the defaults: the taskbar is left untouched and the Windows key opens the Applications Finder. Then enable <code>hide_taskbar</code>. A watchdog process and a panic handler bring the taskbar back on quit, crash or kill. If anything ever looks wrong:</p>
           <dl class="restore-list">
             <div><dt>Hotkey</dt><dd><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Backspace</kbd></dd></div>
             <div><dt>CLI</dt><dd><code>aquashellctl emergency-restore</code></dd></div>

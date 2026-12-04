@@ -53,12 +53,12 @@ require_password_on_lock = true
 # restored on exit, on crash and even when the process is killed.
 hide_taskbar = false
 
-# Replace the Windows Start menu: a lone press of the Windows key opens the
-# Applications Finder instead. Win+<key> shortcuts (Win+L, Win+Tab, Win+D,
-# Win+Shift+S, ...) keep working, nothing in Windows is modified, and the
-# native Start menu is back the moment AquaShell exits or you run
-# `aquashellctl start-menu-native`.
-intercept_start_menu = false
+# Replace the Windows Start menu (on by default): a lone press of the Windows
+# key opens the Applications Finder instead. Win+<key> shortcuts (Win+L,
+# Win+Tab, Win+D, Win+Shift+S, ...) keep working, nothing in Windows is
+# modified, and the native Start menu is back the moment AquaShell exits,
+# you press Ctrl+Alt+Shift+S or you run `aquashellctl start-menu-native`.
+intercept_start_menu = true
 # Also replace Ctrl+Esc (the other Start menu shortcut).
 intercept_ctrl_esc = true
 
