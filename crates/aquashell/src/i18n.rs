@@ -108,6 +108,7 @@ fn german(s: &str) -> Option<&'static str> {
         "Log Out\u{2026}" => "Abmelden\u{2026}",
         "Support on Buy Me a Coffee \u{2615}" => "Auf Buy Me a Coffee unterstützen \u{2615}",
         "Quit AquaShell" => "AquaShell beenden",
+        "Uninstall AquaShell\u{2026}" => "AquaShell deinstallieren\u{2026}",
         // Application menus
         "File" => "Datei",
         "Edit" => "Bearbeiten",

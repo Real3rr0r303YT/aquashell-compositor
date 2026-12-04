@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/aquashell", "crates/aquashellctl", "crates/aquashell-ipc"]
 
 [workspace.package]
-version = "0.9.3"
+version = "0.9.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 authors = ["Real3rr0r303YT"]

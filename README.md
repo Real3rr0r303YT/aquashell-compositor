@@ -8,7 +8,7 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**[Download v0.9.3 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
+**[Download v0.9.4 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
 [Changelog](CHANGELOG.md) · [Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
 
 [Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT) · [Buy Me a Coffee](https://buymeacoffee.com/3rr0r303YT)
@@ -54,7 +54,8 @@ to the v0.9.1 release).
 
 - A glass menu bar in the style of macOS Tahoe.
 - **AquaShell menu:** About AquaShell, AquaShell Settings…, Setup Wizard…, Applications Finder, wallpaper
-  pickers, Sleep, Restart…, Shut Down…, Lock Screen, Log Out…, Restart AquaShell, Support and Quit.
+  pickers, Sleep, Restart…, Shut Down…, Lock Screen, Log Out…, Restart AquaShell, Support, Quit AquaShell and
+  Uninstall AquaShell… (installer version).
 - **Power actions** ask first, like macOS: a glass card counts down from 60 seconds and then restarts, shuts down
   or logs out. AquaShell enables `SeShutdownPrivilege` for the call (`ExitWindowsEx`) and restores the taskbar
   and Start menu before Windows goes down.
@@ -274,7 +275,7 @@ To build from source:
      pressing the Windows key and typing "AquaShell" finds it.
 3. Start AquaShell and follow the setup: language, then overlay or shell mode.
 
-Uninstall from *Settings → Apps*. The uninstaller first quits AquaShell, restores the taskbar and removes the
+Uninstall from the AquaShell menu (*Uninstall AquaShell…*) or *Settings → Apps*. The uninstaller asks first, then quits AquaShell, restores the taskbar and removes the
 per-user `Shell` value, then removes the files and the `PATH` entry. Your settings in `%APPDATA%\AquaShell` are
 kept. Prefer no installer? `aquashell-windows-x64.zip` in the same release has the same files.
 
