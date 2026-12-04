@@ -77,6 +77,7 @@ const CMD_SETTINGS: u32 = 18;
 const CMD_SYS_RESTART: u32 = 19;
 const CMD_SHUT_DOWN: u32 = 20;
 const CMD_LOG_OUT: u32 = 21;
+const CMD_UNINSTALL: u32 = 22;
 
 const EMPTY: RECT = RECT {
     left: 0,
@@ -870,6 +871,10 @@ fn show_aquashell_menu(h: HWND, left: i32) {
         ));
     }
     entries.push(Entry::item(CMD_QUIT, "Quit AquaShell"));
+    let uninstaller = uninstaller();
+    if uninstaller.is_some() {
+        entries.push(Entry::item(CMD_UNINSTALL, "Uninstall AquaShell\u{2026}"));
+    }
     let (x, y, up) = menu_anchor(h, left);
     match popover::popup(&entries, x, y, up) {
         Some(CMD_ABOUT) => super::about::show(),
@@ -902,8 +907,42 @@ fn show_aquashell_menu(h: HWND, left: i32) {
         Some(CMD_LOCK) => sys::power::lock_screen(),
         Some(CMD_RESTART) => sys::power::restart_shell(),
         Some(CMD_QUIT) => crate::app::request_exit(),
+        Some(CMD_UNINSTALL) => {
+            if let Some(exe) = uninstaller {
+                // The uninstaller asks first; it then quits AquaShell and puts
+                // Explorer back before any file is removed.
+                if !crate::os::shell_open(&exe.to_string_lossy(), None) {
+                    show_status(crate::i18n::pick(
+                        "Could not start the uninstaller",
+                        "Das Deinstallationsprogramm konnte nicht gestartet werden",
+                    ));
+                }
+            }
+        }
         _ => {}
     }
+}
+
+/// The installer's uninstaller next to `aquashell.exe` (`unins000.exe`).
+/// `None` for the ZIP version, which is removed by deleting its folder.
+fn uninstaller() -> Option<std::path::PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let mut found: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_uninstaller_name)
+        })
+        .collect();
+    found.sort();
+    found.pop()
+}
+
+fn is_uninstaller_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("unins") && name.ends_with(".exe")
 }
 
 /// Opens the popover of `slot`. Blocks (nested loop) until it closes.
