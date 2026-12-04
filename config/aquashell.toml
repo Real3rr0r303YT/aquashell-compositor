@@ -193,8 +193,9 @@ show_recents = true
 recents_count = 3
 # Recycle Bin at the end of the dock (right-click to empty it).
 show_trash = true
-# Reserve screen space so maximized windows do not cover the dock.
-reserve_space = false
+# Keep maximized windows above the dock: its screen space is reserved like
+# the macOS Dock's. Turn off to let windows use the full height behind it.
+reserve_space = true
 
 # Pinned applications. "path" may be a full path, an executable on PATH,
 # a shortcut (.lnk), or a URI such as "ms-settings:". Optional: args, icon.

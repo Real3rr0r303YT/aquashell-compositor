@@ -291,6 +291,7 @@ pub struct Dock {
     pub recents_count: usize,
     /// Show the Recycle Bin at the end of the dock.
     pub show_trash: bool,
+    /// Reserve the dock's screen space so maximized windows end above it.
     pub reserve_space: bool,
     #[serde(alias = "pinned_apps")]
     pub items: Vec<DockItem>,
@@ -502,7 +503,7 @@ impl Default for Dock {
             show_recents: true,
             recents_count: 3,
             show_trash: true,
-            reserve_space: false,
+            reserve_space: true,
             items: Vec::new(),
         }
     }
@@ -962,6 +963,7 @@ pub fn init(path: PathBuf) -> Rc<Config> {
             Err(e) => log::warn!("could not create {}: {e}", path.display()),
         }
     }
+    migrate_file(&path);
     let cfg = match std::fs::read_to_string(&path)
         .map_err(|e| e.to_string())
         .and_then(|t| Config::parse(&t))
@@ -982,6 +984,51 @@ pub fn init(path: PathBuf) -> Rc<Config> {
         })
     });
     cfg
+}
+
+/// Default lines of earlier versions that are updated when they were never
+/// edited: (old text, new text). A line the user changed is left alone.
+const MIGRATIONS: &[(&str, &str)] = &[(
+    // Up to 0.9.1 maximized windows covered the dock by default.
+    "# Reserve screen space so maximized windows do not cover the dock.\nreserve_space = false",
+    "# Keep maximized windows above the dock: its screen space is reserved like\n# the macOS Dock's. Turn off to let windows use the full height behind it.\nreserve_space = true",
+)];
+
+/// Applies [`MIGRATIONS`] to a config file's text. `None` when nothing changed.
+pub fn migrate_text(text: &str) -> Option<String> {
+    let crlf = text.contains("\r\n");
+    let mut out = text.replace("\r\n", "\n");
+    let mut changed = false;
+    for (old, new) in MIGRATIONS {
+        if out.contains(old) {
+            out = out.replacen(old, new, 1);
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    Some(if crlf { out.replace('\n', "\r\n") } else { out })
+}
+
+/// Updates untouched defaults of earlier versions in the config file.
+fn migrate_file(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Some(new) = migrate_text(&text) else {
+        return;
+    };
+    if Config::parse(&new).is_err() {
+        return;
+    }
+    match std::fs::write(path, new) {
+        Ok(()) => log::info!(
+            "updated default settings of an earlier version in {}",
+            path.display()
+        ),
+        Err(e) => log::warn!("could not update {}: {e}", path.display()),
+    }
 }
 
 /// Writes `key = value` pairs into `[section]` of the config file (strings
@@ -1092,6 +1139,19 @@ mod tests {
         let cfg = Config::parse(DEFAULT_CONFIG).expect("config/aquashell.toml must parse");
         assert!(!cfg.dock.items.is_empty());
         assert!(!cfg.rules.is_empty());
+    }
+
+    #[test]
+    fn old_dock_default_is_migrated() {
+        let old = "[dock]\n# Reserve screen space so maximized windows do not cover the dock.\nreserve_space = false\n";
+        let new = migrate_text(old).expect("the old default is updated");
+        assert!(Config::parse(&new).unwrap().dock.reserve_space);
+        let crlf = migrate_text(&old.replace('\n', "\r\n")).expect("CRLF files too");
+        assert!(crlf.contains("reserve_space = true\r\n"));
+        assert!(migrate_text(&new).is_none());
+        // A value the user chose stays as it is.
+        assert!(migrate_text("[dock]\nreserve_space = false\n").is_none());
+        assert!(migrate_text(DEFAULT_CONFIG).is_none());
     }
 
     #[test]

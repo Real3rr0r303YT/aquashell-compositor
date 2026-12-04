@@ -8,7 +8,7 @@ app launcher, configured from one TOML file.
 [![CI](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml/badge.svg)](https://github.com/Real3rr0r303YT/aquashell-compositor/actions/workflows/ci.yml)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/3rr0r303YT)
 
-**[Download v0.9.1 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
+**[Download v0.9.2 for Windows (Installer .exe)](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest)** · [Direct link to `aquashell-setup.exe`](https://github.com/Real3rr0r303YT/aquashell-compositor/releases/latest/download/aquashell-setup.exe) ·
 [Changelog](CHANGELOG.md) · [Website](https://real3rr0r303yt.github.io/aquashell-compositor/)
 
 [Made by 3rr0r303YT on TikTok](https://www.tiktok.com/@3rr0r303YT) · [Buy Me a Coffee](https://buymeacoffee.com/3rr0r303YT)
@@ -84,6 +84,9 @@ to the v0.9.1 release).
 
 - A floating glass capsule at the bottom, top, left or right edge of the screen.
 - Smooth magnification, running indicators, recent apps and optional auto-hide.
+- Maximized windows end above the dock, as on macOS: its screen space is reserved while it is shown
+  (*Settings → Dock & Top Bar → Keep maximized windows above the Dock*, `[dock] reserve_space`). With auto-hide
+  on, windows use the full height.
 - Recycle Bin at the end of the dock, showing whether it is empty or full; empty it from its menu.
 - Right-click an app: Keep in Dock, Remove from Dock, New Window, Quit.
 - **AquaShell icons** (`[icons] builtin_set`, on by default): original squircle artwork with depth gradients,
@@ -457,7 +460,7 @@ aquashellctl wallpaper clear
 | `show_recents` | `true` | Recently used apps after the separator. |
 | `recents_count` | `3` | Number of recent apps. |
 | `show_trash` | `true` | Recycle Bin at the end of the dock (right-click to empty it). |
-| `reserve_space` | `false` | Reserve screen space so maximized windows do not cover the dock. |
+| `reserve_space` | `true` | Reserve the dock's screen space so maximized windows end above it. Ignored while `auto_hide` is on. |
 
 Pinned apps are a list of `[[dock.pinned_apps]]` tables. `path` may be a full path, an executable on `PATH`,
 a shortcut (`.lnk`) or a URI such as `ms-settings:`; `args` and `icon` are optional. *Keep in Dock* and

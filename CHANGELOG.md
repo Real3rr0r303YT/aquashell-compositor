@@ -4,6 +4,20 @@ All notable changes to AquaShell Compositor. Versions follow [Semantic Versionin
 each release is published on the [Releases page](https://github.com/Real3rr0r303YT/aquashell-compositor/releases)
 with `aquashell-setup.exe` and `aquashell-windows-x64.zip`.
 
+## 0.9.2 - 2026-12-04
+
+### Fixed
+
+- **The dock covered the bottom of maximized windows.** File Explorer's status bar, the end of a Firefox page
+  and other content behind the dock could not be reached. The dock now reserves its screen space by default
+  (`[dock] reserve_space = true`), so maximized windows end above it, as on macOS. With auto-hide on,
+  windows keep the full height. Config files that still contain the old default are updated on start;
+  a value you set yourself is kept.
+
+### Added
+
+- *Settings → Dock & Top Bar → Keep maximized windows above the Dock* switches the reservation on and off.
+
 ## 0.9.1 - 2026-12-02
 
 ### Fixed
