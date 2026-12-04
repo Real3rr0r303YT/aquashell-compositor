@@ -4,6 +4,16 @@ All notable changes to AquaShell Compositor. Versions follow [Semantic Versionin
 each release is published on the [Releases page](https://github.com/Real3rr0r303YT/aquashell-compositor/releases)
 with `aquashell-setup.exe` and `aquashell-windows-x64.zip`.
 
+## 0.9.3 - 2026-12-04
+
+### Changed
+
+- **AquaShell replaces the Start menu out of the box.** A lone press of the Windows key opens the
+  Applications Finder without switching anything on first (`[general] intercept_start_menu = true`).
+  Config files that still contain the old default are updated on start; a value you set yourself is kept.
+  The native Start menu is one press of <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> away and
+  comes back by itself when AquaShell exits.
+
 ## 0.9.2 - 2026-12-04
 
 ### Fixed
