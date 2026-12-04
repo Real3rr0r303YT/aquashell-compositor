@@ -340,6 +340,13 @@ fn rows(section: Section, cfg: &Config) -> Vec<Row> {
                 pick("Automatically hide the Dock", "Dock automatisch ausblenden"),
                 Toggle(Key("dock", "auto_hide"), cfg.dock.auto_hide),
             ),
+            Item(
+                pick(
+                    "Keep maximized windows above the Dock",
+                    "Maximierte Fenster über dem Dock halten",
+                ),
+                Toggle(Key("dock", "reserve_space"), cfg.dock.reserve_space),
+            ),
             Heading(pick("Top bar", "Menüleiste")),
             Item(
                 pick("Show the top bar", "Menüleiste anzeigen"),
